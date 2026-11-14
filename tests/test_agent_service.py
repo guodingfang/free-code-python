@@ -11,10 +11,16 @@ class FakeLlm:
 
     def __init__(self, action: str) -> None:
         self.action = action
+        self.calls = 0
 
-    async def route(self, goal: str) -> str:
+    async def next_action(
+        self, goal: str, observations: list[dict[str, Any]]
+    ) -> dict[str, str]:
         assert goal
-        return self.action
+        self.calls += 1
+        if self.calls == 1:
+            return {"action": self.action, "answer": ""}
+        return {"action": "final", "answer": "完成"}
 
 
 class FakeJavaClient:
@@ -124,3 +130,34 @@ async def test_llm_router_can_select_plan() -> None:
     assert run.result is not None
     assert run.result["planId"] == "plan-1"
     assert run.result["sectionCount"] == 1
+
+class SequenceLlm:
+    enabled = True
+
+    def __init__(self, actions: list[str]) -> None:
+        self.actions = actions
+        self.index = 0
+
+    async def next_action(
+        self, goal: str, observations: list[dict[str, Any]]
+    ) -> dict[str, str]:
+        assert goal
+        if self.index >= len(self.actions):
+            return {"action": "final", "answer": "完成"}
+        action = self.actions[self.index]
+        self.index += 1
+        return {"action": action, "answer": ""}
+
+
+@pytest.mark.asyncio
+async def test_react_loop_can_run_multiple_tools() -> None:
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        SequenceLlm(["search_knowledge", "plan_page"]),  # type: ignore[arg-type]
+    )
+    run = await service.run(AgentRunRequest(goal="先查再规划"), "Bearer user-token")
+
+    assert run.status == "succeeded"
+    assert [step.tool for step in run.steps] == ["search_knowledge", "plan_page"]
+    assert run.result is not None
+    assert run.result["planId"] == "plan-1"

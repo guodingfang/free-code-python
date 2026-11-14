@@ -27,6 +27,7 @@ class AgentService:
             state = await self._graph.run(request.goal, request.page_id, authorization)
             run.steps = [AgentStep(**step) for step in state.get("steps", [])]
             run.result = state.get("result")
+            run.answer = state.get("final_answer")
             if state.get("error"):
                 run.status = "failed"
                 run.error = state["error"]

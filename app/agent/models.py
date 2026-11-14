@@ -25,4 +25,5 @@ class AgentRun(BaseModel):
     status: str
     steps: list[AgentStep] = Field(default_factory=list)
     result: dict[str, Any] | None = None
+    answer: str | None = None
     error: str | None = None

@@ -5,13 +5,20 @@ import httpx
 
 
 class LlmClient:
-    """Minimal OpenAI-compatible router client.
+    """Minimal OpenAI-compatible ReAct decision client.
 
-    It only chooses an action; all business tools and permissions remain in Java.
-    Missing configuration disables routing and falls back to deterministic behavior.
+    The LLM only chooses the next read-only action; Java remains the authority for
+    permissions and data. Missing configuration disables the loop.
     """
 
-    ACTIONS: ClassVar[set[str]] = {"get_page", "search_knowledge", "list_components", "list_metrics", "plan_page"}
+    ACTIONS: ClassVar[set[str]] = {
+        "get_page",
+        "search_knowledge",
+        "list_components",
+        "list_metrics",
+        "plan_page",
+        "final",
+    }
 
     def __init__(
         self,
@@ -30,24 +37,35 @@ class LlmClient:
     def enabled(self) -> bool:
         return bool(self._base_url and self._model)
 
-    async def route(self, goal: str) -> str | None:
+    async def next_action(
+        self, goal: str, observations: list[dict[str, Any]]
+    ) -> dict[str, str] | None:
         if not self.enabled:
             return None
         payload = {
             "model": self._model,
             "temperature": 0,
-            "max_tokens": 64,
+            "max_tokens": 256,
             "messages": [
                 {
                     "role": "system",
                     "content": (
-                        "你是工具路由器。只返回 JSON：{\"action\":\"...\"}。"
-                        "可选 action：get_page, search_knowledge, list_components, list_metrics。"
-                        "用户给了页面上下文时选 get_page；查资料选 search_knowledge；"
-                        "问组件选 list_components；问指标定义选 list_metrics；要生成/规划页面选 plan_page。"
+                        "你是只读 ReAct 规划器。根据目标和已观察结果，选择下一步。"
+                        "只返回 JSON，不要解释。"
+                        '格式：{"action":"...","answer":"..."}。'
+                        "可选 action：get_page, search_knowledge, list_components, "
+                        "list_metrics, plan_page, final。"
+                        "信息足够或已完成时 action=final，并在 answer 给出简要结论。"
+                        "不要请求写页面、发布、删除或访问外部网站。"
                     ),
                 },
-                {"role": "user", "content": goal},
+                {
+                    "role": "user",
+                    "content": (
+                        f"目标：{goal}\n"
+                        f"已观察：{json.dumps(observations, ensure_ascii=False)[:6000]}"
+                    ),
+                },
             ],
         }
         headers = {"Content-Type": "application/json"}
@@ -61,15 +79,22 @@ class LlmClient:
             response.raise_for_status()
             body: dict[str, Any] = response.json()
             content = body["choices"][0]["message"]["content"]
-            return self._parse_action(content)
-        except Exception:  # noqa: BLE001 - router failure must fall back
+            return self._parse_decision(content)
+        except Exception:  # noqa: BLE001 - loop must fall back
             return None
         finally:
             if self._client is None:
                 await client.aclose()
 
+    async def route(self, goal: str) -> str | None:
+        decision = await self.next_action(goal, [])
+        if not decision:
+            return None
+        action = decision.get("action")
+        return action if action and action != "final" else None
+
     @staticmethod
-    def _parse_action(content: str | None) -> str | None:
+    def _parse_decision(content: str | None) -> dict[str, str] | None:
         if not content:
             return None
         text = content.strip()
@@ -80,8 +105,15 @@ class LlmClient:
             data = json.loads(text)
         except ValueError:
             return None
-        action = data.get("action") if isinstance(data, dict) else None
-        return action if action in LlmClient.ACTIONS else None
+        if not isinstance(data, dict):
+            return None
+        action = data.get("action")
+        if action not in LlmClient.ACTIONS:
+            return None
+        return {
+            "action": str(action),
+            "answer": str(data.get("answer") or ""),
+        }
 
     async def aclose(self) -> None:
         if self._client is not None:

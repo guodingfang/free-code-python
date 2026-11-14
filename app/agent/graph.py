@@ -1,5 +1,7 @@
+import json
+import time
 from collections.abc import Awaitable, Callable
-from typing import Any, TypedDict, cast
+from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 
@@ -14,112 +16,146 @@ class AgentState(TypedDict, total=False):
     action: str
     steps: list[dict[str, Any]]
     result: dict[str, Any] | None
+    observations: list[dict[str, Any]]
+    iteration: int
+    max_iterations: int
+    final_answer: str | None
     error: str | None
 
 
 class AgentGraph:
-    """Deterministic LangGraph with an optional LLM router.
+    """Bounded ReAct graph for read-only tools.
 
-    The graph keeps orchestration out of the HTTP layer. The LLM only chooses a tool;
-    Java remains the authority for permissions and data.
+    reason -> act -> observe -> reason ... until final or max_iterations.
+    With LLM disabled it degrades to one tool call followed by final.
     """
 
-    def __init__(self, client: JavaToolClient, llm: LlmClient | None = None) -> None:
+    TOOLS: ClassVar[set[str]] = {
+        "get_page",
+        "search_knowledge",
+        "list_components",
+        "list_metrics",
+        "plan_page",
+    }
+
+    def __init__(
+        self,
+        client: JavaToolClient,
+        llm: LlmClient | None = None,
+        max_iterations: int = 4,
+    ) -> None:
         self._client = client
         self._llm = llm
+        self._max_iterations = max(1, max_iterations)
         self._graph = self._build()
 
     async def run(
         self, goal: str, page_id: str | None, authorization: str
     ) -> AgentState:
-        return cast(AgentState, await self._graph.ainvoke(
-            {
-                "goal": goal,
-                "page_id": page_id,
-                "authorization": authorization,
-                "steps": [],
-                "result": None,
-                "error": None,
-            }
-        ))
+        return cast(
+            AgentState,
+            await self._graph.ainvoke(
+                {
+                    "goal": goal,
+                    "page_id": page_id,
+                    "authorization": authorization,
+                    "steps": [],
+                    "observations": [],
+                    "result": None,
+                    "iteration": 0,
+                    "max_iterations": self._max_iterations,
+                    "final_answer": None,
+                    "error": None,
+                }
+            ),
+        )
 
     def _build(self) -> Any:
         graph = StateGraph(AgentState)
-        graph.add_node("route", self._route)
-        graph.add_node("get_page", self._get_page)
-        graph.add_node("search_knowledge", self._search)
-        graph.add_node("list_components", self._list_components)
-        graph.add_node("list_metrics", self._list_metrics)
-        graph.add_node("plan_page", self._plan_page)
-        graph.add_edge(START, "route")
+        graph.add_node("reason", self._reason)
+        graph.add_node("act", self._act)
+        graph.add_edge(START, "reason")
         graph.add_conditional_edges(
-            "route",
-            self._next_action,
-            {
-                "get_page": "get_page",
-                "search_knowledge": "search_knowledge",
-                "list_components": "list_components",
-                "list_metrics": "list_metrics",
-                "plan_page": "plan_page",
-            },
+            "reason",
+            self._should_continue,
+            {"act": "act", "end": END},
         )
-        graph.add_edge("get_page", END)
-        graph.add_edge("search_knowledge", END)
-        graph.add_edge("list_components", END)
-        graph.add_edge("list_metrics", END)
-        graph.add_edge("plan_page", END)
+        graph.add_edge("act", "reason")
         return graph.compile()
 
-    async def _route(self, state: AgentState) -> AgentState:
-        if state.get("page_id"):
+    async def _reason(self, state: AgentState) -> AgentState:
+        if state.get("error"):
+            return {"action": "final", "final_answer": self._final_answer(state)}
+        iteration = state.get("iteration", 0)
+        if iteration >= state.get("max_iterations", self._max_iterations):
+            return {"action": "final", "final_answer": self._final_answer(state)}
+        if state.get("page_id") and iteration == 0:
             return {"action": "get_page"}
         if self._llm is not None and self._llm.enabled:
-            action = await self._llm.route(state["goal"])
-            if action:
-                return {"action": action}
-        return {"action": "search_knowledge"}
+            decision = await self._llm.next_action(state["goal"], state.get("observations", []))
+            if decision:
+                action = decision.get("action")
+                if action == "final":
+                    return {
+                        "action": "final",
+                        "final_answer": decision.get("answer") or self._final_answer(state),
+                    }
+                if action in self.TOOLS:
+                    return {"action": action}
+        # Deterministic fallback: one search, then final.
+        if not state.get("steps"):
+            return {"action": "search_knowledge"}
+        return {"action": "final", "final_answer": self._final_answer(state)}
 
     @staticmethod
-    def _next_action(state: AgentState) -> str:
-        return state.get("action", "search_knowledge")
+    def _should_continue(state: AgentState) -> str:
+        if state.get("error"):
+            return "end"
+        action = state.get("action", "")
+        if action == "final" or action not in AgentGraph.TOOLS:
+            return "end"
+        if state.get("iteration", 0) >= state.get("max_iterations", 4):
+            return "end"
+        return "act"
 
-    async def _get_page(self, state: AgentState) -> AgentState:
-        return await self._call(
-            state,
-            tool="get_page",
-            call=lambda: self._client.get_page(state["page_id"] or "", state["authorization"]),
-            summarize=self._summarize_page,
-        )
-
-    async def _search(self, state: AgentState) -> AgentState:
-        return await self._call(
-            state,
-            tool="search_knowledge",
-            call=lambda: self._client.search_knowledge(
-                state["goal"], state["authorization"], page=1, page_size=5
-            ),
-            summarize=self._summarize_search,
-        )
-
-    async def _list_components(self, state: AgentState) -> AgentState:
-        return await self._call(
-            state,
-            tool="list_components",
-            call=lambda: self._client.list_components(
-                state["authorization"], keyword=state["goal"], page=1, page_size=20
-            ),
-            summarize=self._summarize_components,
-        )
-
-    async def _list_metrics(self, state: AgentState) -> AgentState:
-        return await self._call(
-            state,
-            tool="list_metrics",
-            call=lambda: self._client.list_metrics(state["authorization"], page=1, page_size=50),
-            summarize=self._summarize_metrics,
-        )
-
-    async def _plan_page(self, state: AgentState) -> AgentState:
+    async def _act(self, state: AgentState) -> AgentState:
+        action = state.get("action", "")
+        if action == "get_page":
+            return await self._call(
+                state,
+                tool="get_page",
+                call=lambda: self._client.get_page(
+                    state["page_id"] or "", state["authorization"]
+                ),
+                summarize=self._summarize_page,
+            )
+        if action == "search_knowledge":
+            return await self._call(
+                state,
+                tool="search_knowledge",
+                call=lambda: self._client.search_knowledge(
+                    state["goal"], state["authorization"], page=1, page_size=5
+                ),
+                summarize=self._summarize_search,
+            )
+        if action == "list_components":
+            return await self._call(
+                state,
+                tool="list_components",
+                call=lambda: self._client.list_components(
+                    state["authorization"], keyword=state["goal"], page=1, page_size=20
+                ),
+                summarize=self._summarize_components,
+            )
+        if action == "list_metrics":
+            return await self._call(
+                state,
+                tool="list_metrics",
+                call=lambda: self._client.list_metrics(
+                    state["authorization"], page=1, page_size=50
+                ),
+                summarize=self._summarize_metrics,
+            )
         return await self._call(
             state,
             tool="plan_page",
@@ -136,14 +172,14 @@ class AgentGraph:
         call: Callable[[], Awaitable[dict[str, Any]]],
         summarize: Callable[[dict[str, Any]], dict[str, Any]],
     ) -> AgentState:
-        import time
-
         started = time.perf_counter()
+        iteration = state.get("iteration", 0) + 1
         try:
             data = await call()
         except JavaToolError as exc:
             return {
                 "error": f"{exc.code}: {exc.message}",
+                "iteration": iteration,
                 "steps": [
                     *state.get("steps", []),
                     {
@@ -154,8 +190,14 @@ class AgentGraph:
                     },
                 ],
             }
+        summary = summarize(data)
         return {
-            "result": summarize(data),
+            "result": summary,
+            "iteration": iteration,
+            "observations": [
+                *state.get("observations", []),
+                {"tool": tool, "result": summary},
+            ],
             "steps": [
                 *state.get("steps", []),
                 {
@@ -166,6 +208,14 @@ class AgentGraph:
                 },
             ],
         }
+
+    @staticmethod
+    def _final_answer(state: AgentState) -> str:
+        if state.get("final_answer"):
+            return str(state["final_answer"])
+        if state.get("result"):
+            return json.dumps(state["result"], ensure_ascii=False)
+        return "已完成"
 
     @staticmethod
     def _summarize_page(data: dict[str, Any]) -> dict[str, Any]:
