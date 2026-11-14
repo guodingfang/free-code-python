@@ -1,6 +1,9 @@
+import json
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from sse_starlette.sse import EventSourceResponse
 
 from app.agent.models import AgentRun, AgentRunRequest
 from app.agent.service import AgentService
@@ -41,3 +44,30 @@ def get_run(run_id: str) -> AgentRun:
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
     return run
+
+
+@router.post("/stream")
+async def stream_run(
+    request: AgentRunRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    client: JavaToolClient = Depends(_client),  # noqa: B008
+) -> EventSourceResponse:
+    if not authorization:
+        await client.aclose()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+
+    async def events() -> AsyncIterator[dict[str, str]]:
+        try:
+            yield {"event": "run.started", "data": json.dumps({"goal": request.goal})}
+            run = await AgentService(client).run(request, authorization)
+            for step in run.steps:
+                yield {"event": "step.completed", "data": json.dumps(step.model_dump(), ensure_ascii=False)}
+            if run.status == "succeeded":
+                yield {"event": "run.completed", "data": json.dumps(run.model_dump(), ensure_ascii=False)}
+            else:
+                yield {"event": "run.failed", "data": json.dumps(run.model_dump(), ensure_ascii=False)}
+        finally:
+            await client.aclose()
+
+    return EventSourceResponse(events())
+
