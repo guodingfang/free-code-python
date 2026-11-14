@@ -1,0 +1,25 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Agent service settings. Secrets must come from env, never from repo."""
+
+    model_config = SettingsConfigDict(env_prefix="FREE_AGENT_", env_file=".env", extra="ignore")
+
+    app_name: str = "free-agent"
+    app_port: int = 8085
+    log_level: str = "INFO"
+
+    # Java gateway/tool API. Python never connects to business databases.
+    java_base_url: str = "http://free-gateway:8080"
+    java_timeout_seconds: float = 30.0
+
+    # Forward the caller's Authorization header to Java; do not trust self-reported user ids.
+    forward_authorization: bool = True
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

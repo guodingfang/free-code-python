@@ -1,0 +1,61 @@
+# free-agent
+
+FreeCode Agent orchestration service.
+
+## Boundaries
+
+```text
+Python: Agent loop, tool selection, run state, SSE
+Java:   business capabilities, permissions, ACL, writes, audit
+```
+
+Python **must not** connect to business MySQL/MongoDB/Redis. All business access goes through
+Java tool APIs and forwards the caller's authorization.
+
+## Layout
+
+```text
+app/
+├── main.py          FastAPI entrypoint
+├── config.py        env-driven settings
+└── api/health.py    liveness
+```
+
+Planned:
+
+```text
+app/graph/           LangGraph state machines
+app/tools/           thin adapters to Java tool APIs
+app/clients/         Java HTTP client
+app/store/           AgentRun / AgentStep persistence
+```
+
+## Run
+
+```bash
+py -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev]"
+uvicorn app.main:app --host 0.0.0.0 --port 8085
+```
+
+Health:
+
+```text
+GET http://127.0.0.1:8085/health
+```
+
+## Environment
+
+```text
+FREE_AGENT_APP_PORT=8085
+FREE_AGENT_JAVA_BASE_URL=http://free-gateway:8080
+FREE_AGENT_JAVA_TIMEOUT_SECONDS=30
+```
+
+Do not commit tokens or credentials.
+
+## Deployment
+
+The service is internal-only. It should be reached through `free-gateway` at `/api/agent/**`
+and must not publish a host port in production.
