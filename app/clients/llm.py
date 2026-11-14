@@ -11,7 +11,7 @@ class LlmClient:
     Missing configuration disables routing and falls back to deterministic behavior.
     """
 
-    ACTIONS: ClassVar[set[str]] = {"get_page", "search_knowledge", "list_components", "list_metrics"}
+    ACTIONS: ClassVar[set[str]] = {"get_page", "search_knowledge", "list_components", "list_metrics", "plan_page"}
 
     def __init__(
         self,
@@ -44,7 +44,7 @@ class LlmClient:
                         "你是工具路由器。只返回 JSON：{\"action\":\"...\"}。"
                         "可选 action：get_page, search_knowledge, list_components, list_metrics。"
                         "用户给了页面上下文时选 get_page；查资料选 search_knowledge；"
-                        "问组件选 list_components；问指标定义选 list_metrics。"
+                        "问组件选 list_components；问指标定义选 list_metrics；要生成/规划页面选 plan_page。"
                     ),
                 },
                 {"role": "user", "content": goal},

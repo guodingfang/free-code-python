@@ -58,8 +58,31 @@ class JavaToolClient:
         data = await self._post("/api/knowledge/metrics/list", payload, authorization)
         return data if isinstance(data, dict) else {"list": data}
 
-    async def _post(self, path: str, payload: dict[str, Any], authorization: str) -> Any:
-        return await self._request("POST", path, authorization, json=payload)
+    async def plan_page(
+        self,
+        goal: str,
+        authorization: str,
+        page_id: str | None = None,
+        module_id: str | None = None,
+    ) -> dict[str, Any]:
+        context: dict[str, Any] = {}
+        if page_id:
+            context["pageId"] = page_id
+        if module_id:
+            context["moduleId"] = module_id
+        payload = {"message": goal, "context": context}
+        data = await self._post(
+            "/api/ai/page/plan", payload, authorization, timeout_seconds=150
+        )
+        return data if isinstance(data, dict) else {"plan": data}
+
+    async def _post(
+        self, path: str, payload: dict[str, Any], authorization: str,
+        timeout_seconds: float | None = None,
+    ) -> Any:
+        return await self._request(
+            "POST", path, authorization, json=payload, timeout_seconds=timeout_seconds
+        )
 
     async def _get(self, path: str, params: dict[str, Any], authorization: str) -> Any:
         return await self._request("GET", path, authorization, params=params)
@@ -73,9 +96,14 @@ class JavaToolClient:
     ) -> Any:
         if not authorization:
             raise JavaToolError(1002, "缺少 Authorization")
+        timeout_seconds = kwargs.pop("timeout_seconds", None)
         headers = {"Authorization": authorization}
         try:
-            response = await self._client.request(method, path, headers=headers, **kwargs)
+            response = await self._client.request(
+                method, path, headers=headers,
+                timeout=httpx.Timeout(timeout_seconds) if timeout_seconds else None,
+                **kwargs,
+            )
         except httpx.HTTPError as exc:
             raise JavaToolError(5000, f"Java 工具调用失败: {exc}") from exc
         try:

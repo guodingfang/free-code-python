@@ -47,6 +47,22 @@ class FakeJavaClient:
         assert authorization == "Bearer user-token"
         return {"total": 1, "list": [{"code": "REV_TOTAL_FEE", "name": "持仓总电费", "unit": "元"}]}
 
+    async def plan_page(
+        self, goal: str, authorization: str, page_id: str | None = None
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert goal
+        return {
+            "planId": "plan-1",
+            "summary": "规划一个营收页面",
+            "confidence": "high",
+            "sections": [{"title": "概览"}],
+            "citations": [],
+            "openQuestions": ["数据来源？"],
+            "risks": [],
+            "warnings": [],
+        }
+
 
 @pytest.mark.asyncio
 async def test_page_run_records_step_and_summary() -> None:
@@ -94,3 +110,17 @@ async def test_llm_router_falls_back_when_disabled() -> None:
 
     assert run.status == "succeeded"
     assert run.steps[0].tool == "search_knowledge"
+
+@pytest.mark.asyncio
+async def test_llm_router_can_select_plan() -> None:
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        FakeLlm("plan_page"),  # type: ignore[arg-type]
+    )
+    run = await service.run(AgentRunRequest(goal="生成一个营收页面"), "Bearer user-token")
+
+    assert run.status == "succeeded"
+    assert run.steps[0].tool == "plan_page"
+    assert run.result is not None
+    assert run.result["planId"] == "plan-1"
+    assert run.result["sectionCount"] == 1

@@ -50,6 +50,7 @@ class AgentGraph:
         graph.add_node("search_knowledge", self._search)
         graph.add_node("list_components", self._list_components)
         graph.add_node("list_metrics", self._list_metrics)
+        graph.add_node("plan_page", self._plan_page)
         graph.add_edge(START, "route")
         graph.add_conditional_edges(
             "route",
@@ -59,12 +60,14 @@ class AgentGraph:
                 "search_knowledge": "search_knowledge",
                 "list_components": "list_components",
                 "list_metrics": "list_metrics",
+                "plan_page": "plan_page",
             },
         )
         graph.add_edge("get_page", END)
         graph.add_edge("search_knowledge", END)
         graph.add_edge("list_components", END)
         graph.add_edge("list_metrics", END)
+        graph.add_edge("plan_page", END)
         return graph.compile()
 
     async def _route(self, state: AgentState) -> AgentState:
@@ -114,6 +117,16 @@ class AgentGraph:
             tool="list_metrics",
             call=lambda: self._client.list_metrics(state["authorization"], page=1, page_size=50),
             summarize=self._summarize_metrics,
+        )
+
+    async def _plan_page(self, state: AgentState) -> AgentState:
+        return await self._call(
+            state,
+            tool="plan_page",
+            call=lambda: self._client.plan_page(
+                state["goal"], state["authorization"], page_id=state.get("page_id")
+            ),
+            summarize=self._summarize_plan,
         )
 
     async def _call(
@@ -194,6 +207,23 @@ class AgentGraph:
                 for item in items[:20]
                 if isinstance(item, dict)
             ],
+        }
+
+    @staticmethod
+    def _summarize_plan(data: dict[str, Any]) -> dict[str, Any]:
+        sections = data.get("sections")
+        citations = data.get("citations")
+        questions = data.get("openQuestions")
+        risks = data.get("risks")
+        return {
+            "planId": data.get("planId"),
+            "summary": data.get("summary"),
+            "confidence": data.get("confidence"),
+            "sectionCount": len(sections) if isinstance(sections, list) else 0,
+            "citationCount": len(citations) if isinstance(citations, list) else 0,
+            "openQuestionCount": len(questions) if isinstance(questions, list) else 0,
+            "riskCount": len(risks) if isinstance(risks, list) else 0,
+            "warnings": data.get("warnings") or [],
         }
 
     @staticmethod
