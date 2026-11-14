@@ -8,6 +8,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.agent.models import AgentRun, AgentRunRequest
 from app.agent.service import AgentService
 from app.clients.java import JavaToolClient
+from app.clients.llm import LlmClient
 from app.config import Settings, get_settings
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
@@ -22,20 +23,32 @@ def _client(
     )
 
 
+def _llm(settings: Settings = Depends(get_settings)) -> LlmClient:  # noqa: B008
+    return LlmClient(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        model=settings.llm_model,
+        timeout_seconds=settings.llm_timeout_seconds,
+    )
+
+
 @router.post("/runs", response_model=AgentRun)
 async def create_run(
     request: AgentRunRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-    client: JavaToolClient = Depends(_client),  # noqa: B008,
+    client: JavaToolClient = Depends(_client),  # noqa: B008
+    llm: LlmClient = Depends(_llm),  # noqa: B008
 ) -> AgentRun:
     if not authorization:
         await client.aclose()
+        await llm.aclose()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
-    service = AgentService(client)
+    service = AgentService(client, llm)
     try:
         return await service.run(request, authorization)
     finally:
         await client.aclose()
+        await llm.aclose()
 
 
 @router.get("/runs/{run_id}", response_model=AgentRun)
@@ -51,15 +64,17 @@ async def stream_run(
     request: AgentRunRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
+    llm: LlmClient = Depends(_llm),  # noqa: B008
 ) -> EventSourceResponse:
     if not authorization:
         await client.aclose()
+        await llm.aclose()
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
 
     async def events() -> AsyncIterator[dict[str, str]]:
         try:
             yield {"event": "run.started", "data": json.dumps({"goal": request.goal})}
-            run = await AgentService(client).run(request, authorization)
+            run = await AgentService(client, llm).run(request, authorization)
             for step in run.steps:
                 yield {"event": "step.completed", "data": json.dumps(step.model_dump(), ensure_ascii=False)}
             if run.status == "succeeded":
@@ -68,6 +83,7 @@ async def stream_run(
                 yield {"event": "run.failed", "data": json.dumps(run.model_dump(), ensure_ascii=False)}
         finally:
             await client.aclose()
+            await llm.aclose()
 
     return EventSourceResponse(events())
 

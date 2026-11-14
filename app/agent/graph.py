@@ -4,6 +4,7 @@ from typing import Any, TypedDict, cast
 from langgraph.graph import END, START, StateGraph
 
 from app.clients.java import JavaToolClient, JavaToolError
+from app.clients.llm import LlmClient
 
 
 class AgentState(TypedDict, total=False):
@@ -17,14 +18,15 @@ class AgentState(TypedDict, total=False):
 
 
 class AgentGraph:
-    """Deterministic LangGraph for the first read-only Agent.
+    """Deterministic LangGraph with an optional LLM router.
 
-    The graph keeps orchestration out of the HTTP layer. An LLM router can replace
-    `route` later without changing the API contract.
+    The graph keeps orchestration out of the HTTP layer. The LLM only chooses a tool;
+    Java remains the authority for permissions and data.
     """
 
-    def __init__(self, client: JavaToolClient) -> None:
+    def __init__(self, client: JavaToolClient, llm: LlmClient | None = None) -> None:
         self._client = client
+        self._llm = llm
         self._graph = self._build()
 
     async def run(
@@ -46,22 +48,37 @@ class AgentGraph:
         graph.add_node("route", self._route)
         graph.add_node("get_page", self._get_page)
         graph.add_node("search_knowledge", self._search)
+        graph.add_node("list_components", self._list_components)
+        graph.add_node("list_metrics", self._list_metrics)
         graph.add_edge(START, "route")
         graph.add_conditional_edges(
             "route",
             self._next_action,
-            {"page": "get_page", "search": "search_knowledge"},
+            {
+                "get_page": "get_page",
+                "search_knowledge": "search_knowledge",
+                "list_components": "list_components",
+                "list_metrics": "list_metrics",
+            },
         )
         graph.add_edge("get_page", END)
         graph.add_edge("search_knowledge", END)
+        graph.add_edge("list_components", END)
+        graph.add_edge("list_metrics", END)
         return graph.compile()
 
     async def _route(self, state: AgentState) -> AgentState:
-        return {"action": "page" if state.get("page_id") else "search"}
+        if state.get("page_id"):
+            return {"action": "get_page"}
+        if self._llm is not None and self._llm.enabled:
+            action = await self._llm.route(state["goal"])
+            if action:
+                return {"action": action}
+        return {"action": "search_knowledge"}
 
     @staticmethod
     def _next_action(state: AgentState) -> str:
-        return state.get("action", "search")
+        return state.get("action", "search_knowledge")
 
     async def _get_page(self, state: AgentState) -> AgentState:
         return await self._call(
@@ -79,6 +96,24 @@ class AgentGraph:
                 state["goal"], state["authorization"], page=1, page_size=5
             ),
             summarize=self._summarize_search,
+        )
+
+    async def _list_components(self, state: AgentState) -> AgentState:
+        return await self._call(
+            state,
+            tool="list_components",
+            call=lambda: self._client.list_components(
+                state["authorization"], keyword=state["goal"], page=1, page_size=20
+            ),
+            summarize=self._summarize_components,
+        )
+
+    async def _list_metrics(self, state: AgentState) -> AgentState:
+        return await self._call(
+            state,
+            tool="list_metrics",
+            call=lambda: self._client.list_metrics(state["authorization"], page=1, page_size=50),
+            summarize=self._summarize_metrics,
         )
 
     async def _call(
@@ -144,6 +179,32 @@ class AgentGraph:
                     "score": item.get("score"),
                 }
                 for item in items[:5]
+                if isinstance(item, dict)
+            ],
+        }
+
+    @staticmethod
+    def _summarize_components(data: dict[str, Any]) -> dict[str, Any]:
+        items = data.get("list") or []
+        return {
+            "total": data.get("total"),
+            "returned": len(items),
+            "types": [
+                {"type": item.get("type"), "name": item.get("name")}
+                for item in items[:20]
+                if isinstance(item, dict)
+            ],
+        }
+
+    @staticmethod
+    def _summarize_metrics(data: dict[str, Any]) -> dict[str, Any]:
+        items = data.get("list") or []
+        return {
+            "total": data.get("total"),
+            "returned": len(items),
+            "metrics": [
+                {"code": item.get("code"), "name": item.get("name"), "unit": item.get("unit")}
+                for item in items[:50]
                 if isinstance(item, dict)
             ],
         }

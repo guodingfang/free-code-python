@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     # Forward the caller's Authorization header to Java; do not trust self-reported user ids.
     forward_authorization: bool = True
 
+    # Optional OpenAI-compatible router. Empty config disables LLM routing.
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_timeout_seconds: float = 30.0
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -51,6 +51,13 @@ class JavaToolClient:
         data = await self._post("/api/knowledge/components/list", payload, authorization)
         return data if isinstance(data, dict) else {"list": data}
 
+    async def list_metrics(
+        self, authorization: str, page: int = 1, page_size: int = 50
+    ) -> dict[str, Any]:
+        payload = {"page": page, "pageSize": page_size}
+        data = await self._post("/api/knowledge/metrics/list", payload, authorization)
+        return data if isinstance(data, dict) else {"list": data}
+
     async def _post(self, path: str, payload: dict[str, Any], authorization: str) -> Any:
         return await self._request("POST", path, authorization, json=payload)
 

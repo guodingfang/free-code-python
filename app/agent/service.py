@@ -4,6 +4,7 @@ from typing import ClassVar
 from app.agent.graph import AgentGraph
 from app.agent.models import AgentRun, AgentRunRequest, AgentStep
 from app.clients.java import JavaToolClient
+from app.clients.llm import LlmClient
 
 
 class AgentService:
@@ -11,8 +12,8 @@ class AgentService:
 
     _runs: ClassVar[dict[str, AgentRun]] = {}
 
-    def __init__(self, client: JavaToolClient) -> None:
-        self._graph = AgentGraph(client)
+    def __init__(self, client: JavaToolClient, llm: LlmClient | None = None) -> None:
+        self._graph = AgentGraph(client, llm)
 
     async def run(self, request: AgentRunRequest, authorization: str) -> AgentRun:
         run = AgentRun(

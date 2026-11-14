@@ -6,6 +6,17 @@ from app.agent.models import AgentRunRequest
 from app.agent.service import AgentService
 
 
+class FakeLlm:
+    enabled = True
+
+    def __init__(self, action: str) -> None:
+        self.action = action
+
+    async def route(self, goal: str) -> str:
+        assert goal
+        return self.action
+
+
 class FakeJavaClient:
     async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
@@ -23,6 +34,18 @@ class FakeJavaClient:
         assert authorization == "Bearer user-token"
         assert query
         return {"total": 1, "list": [{"documentId": "d1", "title": "需求", "score": 0.9}]}
+
+    async def list_components(
+        self, authorization: str, keyword: str | None = None, page: int = 1, page_size: int = 20
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        return {"total": 1, "list": [{"type": "Button", "name": "按钮"}]}
+
+    async def list_metrics(
+        self, authorization: str, page: int = 1, page_size: int = 50
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        return {"total": 1, "list": [{"code": "REV_TOTAL_FEE", "name": "持仓总电费", "unit": "元"}]}
 
 
 @pytest.mark.asyncio
@@ -48,3 +71,26 @@ async def test_search_run_records_citations() -> None:
     assert run.steps[0].tool == "search_knowledge"
     assert run.result is not None
     assert run.result["returned"] == 1
+
+
+@pytest.mark.asyncio
+async def test_llm_router_can_select_components() -> None:
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        FakeLlm("list_components"),  # type: ignore[arg-type]
+    )
+    run = await service.run(AgentRunRequest(goal="有哪些按钮组件"), "Bearer user-token")
+
+    assert run.status == "succeeded"
+    assert run.steps[0].tool == "list_components"
+    assert run.result is not None
+    assert run.result["types"][0]["type"] == "Button"
+
+
+@pytest.mark.asyncio
+async def test_llm_router_falls_back_when_disabled() -> None:
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+    run = await service.run(AgentRunRequest(goal="查需求"), "Bearer user-token")
+
+    assert run.status == "succeeded"
+    assert run.steps[0].tool == "search_knowledge"
