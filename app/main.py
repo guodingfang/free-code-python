@@ -1,10 +1,12 @@
 from fastapi import FastAPI
 
+from app.agent.store import run_store
 from app.api.health import router as health_router
 from app.api.runs import router as runs_router
 from app.config import get_settings
 
 settings = get_settings()
+run_store.configure(settings.redis_url)
 
 app = FastAPI(
     title="FreeCode Agent",

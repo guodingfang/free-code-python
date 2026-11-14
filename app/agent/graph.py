@@ -213,14 +213,14 @@ class AgentGraph:
                 summarize=self._summarize_confirm,
             )
         if action == "generate_page":
-            plan_id = self._latest_plan_id(state)
-            if not plan_id:
+            generate_plan_id: str | None = self._latest_plan_id(state)
+            if not generate_plan_id:
                 return {"error": "generate_page 缺少 planId", "iteration": state.get("iteration", 0) + 1}
             return await self._call(
                 state,
                 tool="generate_page",
                 call=lambda: self._client.generate_page(
-                    plan_id, state["authorization"], page_id=state.get("page_id")
+                    generate_plan_id, state["authorization"], page_id=state.get("page_id")
                 ),
                 summarize=self._summarize_generate,
             )
