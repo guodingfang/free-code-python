@@ -91,6 +91,11 @@ class AgentGraph:
             return {"action": "final", "final_answer": self._final_answer(state)}
         if state.get("page_id") and iteration == 0:
             return {"action": "get_page"}
+        rule_action = self._rule_action(state)
+        if rule_action == "final":
+            return {"action": "final", "final_answer": self._final_answer(state)}
+        if rule_action:
+            return {"action": rule_action}
         if self._llm is not None and self._llm.enabled:
             decision = await self._llm.next_action(state["goal"], state.get("observations", []))
             if decision:
@@ -106,6 +111,33 @@ class AgentGraph:
         if not state.get("steps"):
             return {"action": "search_knowledge"}
         return {"action": "final", "final_answer": self._final_answer(state)}
+
+    def _rule_action(self, state: AgentState) -> str | None:
+        """Deterministic routing for high-confidence intents.
+
+        The LLM handles ambiguous goals; common page-generation phrases must not
+        fall through to list_components/list_metrics.
+        """
+        goal = state.get("goal", "")
+        observations = state.get("observations", [])
+        tools = {item.get("tool") for item in observations}
+        if "plan_page" in tools and not any(
+            word in goal for word in ("修改", "重新规划", "补充", "调整", "重做")
+        ):
+            return "final"
+        if not observations and any(
+            word in goal for word in ("先检索", "先查", "先看", "先分析")
+        ):
+            return "search_knowledge"
+        if any(
+            word in goal for word in ("规划", "生成", "设计", "做一个", "搭建", "页面方案")
+        ) and "plan_page" not in tools:
+            return "plan_page"
+        if any(word in goal for word in ("有哪些组件", "组件列表", "可用组件")):
+            return "list_components"
+        if any(word in goal for word in ("指标定义", "指标口径", "有哪些指标", "指标列表")):
+            return "list_metrics"
+        return None
 
     @staticmethod
     def _should_continue(state: AgentState) -> str:
