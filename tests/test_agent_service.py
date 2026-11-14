@@ -53,6 +53,27 @@ class FakeJavaClient:
         assert authorization == "Bearer user-token"
         return {"total": 1, "list": [{"code": "REV_TOTAL_FEE", "name": "持仓总电费", "unit": "元"}]}
 
+    async def confirm_plan(
+        self, plan_id: str, plan: dict[str, Any], authorization: str
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert plan_id == "plan-1"
+        assert plan
+        return {"planId": plan_id, "status": "confirmed"}
+
+    async def generate_page(
+        self, plan_id: str, authorization: str, page_id: str | None = None
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert plan_id == "plan-1"
+        return {
+            "schema": {"elements": [{"id": "root"}]},
+            "validated": True,
+            "validation": {"errors": [], "warnings": []},
+            "repairRounds": 0,
+            "truncated": False,
+        }
+
     async def plan_page(
         self, goal: str, authorization: str, page_id: str | None = None
     ) -> dict[str, Any]:
@@ -67,6 +88,7 @@ class FakeJavaClient:
             "openQuestions": ["数据来源？"],
             "risks": [],
             "warnings": [],
+            "plan": {"summary": "plan"}
         }
 
 
@@ -123,7 +145,7 @@ async def test_llm_router_can_select_plan() -> None:
         FakeJavaClient(),  # type: ignore[arg-type]
         FakeLlm("plan_page"),  # type: ignore[arg-type]
     )
-    run = await service.run(AgentRunRequest(goal="生成一个营收页面"), "Bearer user-token")
+    run = await service.run(AgentRunRequest(goal="规划一个营收页面"), "Bearer user-token")
 
     assert run.status == "succeeded"
     assert run.steps[0].tool == "plan_page"
@@ -161,3 +183,18 @@ async def test_react_loop_can_run_multiple_tools() -> None:
     assert [step.tool for step in run.steps] == ["search_knowledge", "plan_page"]
     assert run.result is not None
     assert run.result["planId"] == "plan-1"
+
+@pytest.mark.asyncio
+async def test_plan_then_generate_returns_draft() -> None:
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
+    )
+    run = await service.run(
+        AgentRunRequest(goal="规划并生成页面"), "Bearer user-token"
+    )
+
+    assert run.status == "succeeded"
+    assert [step.tool for step in run.steps] == ["plan_page", "confirm_plan", "generate_page"]
+    assert run.result is not None
+    assert run.result["validated"] is True

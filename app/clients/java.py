@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 import httpx
@@ -58,6 +59,63 @@ class JavaToolClient:
         data = await self._post("/api/knowledge/metrics/list", payload, authorization)
         return data if isinstance(data, dict) else {"list": data}
 
+    async def confirm_plan(
+        self, plan_id: str, plan: dict[str, Any], authorization: str
+    ) -> dict[str, Any]:
+        payload = {"planId": plan_id, "plan": plan}
+        data = await self._post(
+            "/api/ai/page/plan/confirm", payload, authorization, timeout_seconds=30
+        )
+        return data if isinstance(data, dict) else {"status": data}
+    async def generate_page(
+        self,
+        plan_id: str,
+        authorization: str,
+        page_id: str | None = None,
+        message: str | None = None,
+        timeout_seconds: float = 240.0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"planId": plan_id}
+        if page_id:
+            payload["pageId"] = page_id
+        if message:
+            payload["message"] = message
+        headers = {"Authorization": authorization, "Content-Type": "application/json"}
+        async with self._client.stream(
+            "POST",
+            "/api/ai/page/generate",
+            json=payload,
+            headers=headers,
+            timeout=httpx.Timeout(timeout_seconds),
+        ) as response:
+            if response.status_code != 200:
+                body = (await response.aread()).decode("utf-8", errors="replace")
+                raise JavaToolError(5000, f"page/generate HTTP {response.status_code}: {body[:200]}")
+            event = ""
+            data_lines: list[str] = []
+            async for line in response.aiter_lines():
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif not line.strip() and event:
+                    data = self._sse_data(data_lines)
+                    if event == "error":
+                        raise JavaToolError(1200, str(data.get("message", "页面生成失败")))
+                    if event == "done":
+                        result = data.get("result")
+                        return result if isinstance(result, dict) else {"result": result}
+                    event = ""
+                    data_lines = []
+            raise JavaToolError(1200, "page/generate 未返回 done 事件")
+
+    @staticmethod
+    def _sse_data(lines: list[str]) -> dict[str, Any]:
+        try:
+            data = json.loads("\n".join(lines))
+            return data if isinstance(data, dict) else {"data": data}
+        except ValueError:
+            return {}
     async def plan_page(
         self,
         goal: str,

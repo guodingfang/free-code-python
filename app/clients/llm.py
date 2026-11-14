@@ -17,6 +17,8 @@ class LlmClient:
         "list_components",
         "list_metrics",
         "plan_page",
+        "confirm_plan",
+        "generate_page",
         "final",
     }
 
@@ -54,7 +56,7 @@ class LlmClient:
                         "只返回 JSON，不要解释。"
                         '格式：{"action":"...","answer":"..."}。'
                         "可选 action：get_page, search_knowledge, list_components, "
-                        "list_metrics, plan_page, final。"
+                        "list_metrics, plan_page, generate_page, final。"
                         "信息足够或已完成时 action=final，并在 answer 给出简要结论。"
                         "不要请求写页面、发布、删除或访问外部网站。"
                     ),

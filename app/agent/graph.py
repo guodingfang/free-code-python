@@ -36,6 +36,8 @@ class AgentGraph:
         "list_components",
         "list_metrics",
         "plan_page",
+        "confirm_plan",
+        "generate_page",
     }
 
     def __init__(
@@ -121,6 +123,15 @@ class AgentGraph:
         goal = state.get("goal", "")
         observations = state.get("observations", [])
         tools = {item.get("tool") for item in observations}
+        wants_generate = any(
+            word in goal for word in ("生成页面", "生成草稿", "出页面", "直接生成")
+        ) or ("生成" in goal and "页面" in goal)
+        if "plan_page" in tools and "confirm_plan" not in tools and wants_generate:
+            return "confirm_plan"
+        if "confirm_plan" in tools and "generate_page" not in tools and wants_generate:
+            return "generate_page"
+        if "generate_page" in tools:
+            return "final"
         if "plan_page" in tools and not any(
             word in goal for word in ("修改", "重新规划", "补充", "调整", "重做")
         ):
@@ -188,6 +199,31 @@ class AgentGraph:
                 ),
                 summarize=self._summarize_metrics,
             )
+        if action == "confirm_plan":
+            plan = self._latest_plan(state)
+            if plan is None:
+                return {"error": "confirm_plan 缺少 Plan", "iteration": state.get("iteration", 0) + 1}
+            plan_id, plan_json = plan
+            return await self._call(
+                state,
+                tool="confirm_plan",
+                call=lambda: self._client.confirm_plan(
+                    plan_id, plan_json, state["authorization"]
+                ),
+                summarize=self._summarize_confirm,
+            )
+        if action == "generate_page":
+            plan_id = self._latest_plan_id(state)
+            if not plan_id:
+                return {"error": "generate_page 缺少 planId", "iteration": state.get("iteration", 0) + 1}
+            return await self._call(
+                state,
+                tool="generate_page",
+                call=lambda: self._client.generate_page(
+                    plan_id, state["authorization"], page_id=state.get("page_id")
+                ),
+                summarize=self._summarize_generate,
+            )
         return await self._call(
             state,
             tool="plan_page",
@@ -196,6 +232,23 @@ class AgentGraph:
             ),
             summarize=self._summarize_plan,
         )
+
+    @staticmethod
+    def _latest_plan(state: AgentState) -> tuple[str, dict[str, Any]] | None:
+        for item in reversed(state.get("observations", [])):
+            if item.get("tool") == "plan_page":
+                result = item.get("result")
+                if not isinstance(result, dict) or not result.get("planId"):
+                    continue
+                plan = result.get("plan")
+                if isinstance(plan, dict):
+                    return str(result["planId"]), plan
+        return None
+
+    @staticmethod
+    def _latest_plan_id(state: AgentState) -> str | None:
+        plan = AgentGraph._latest_plan(state)
+        return plan[0] if plan else None
 
     async def _call(
         self,
@@ -306,6 +359,26 @@ class AgentGraph:
             "openQuestionCount": len(questions) if isinstance(questions, list) else 0,
             "riskCount": len(risks) if isinstance(risks, list) else 0,
             "warnings": data.get("warnings") or [],
+            "plan": data.get("plan"),
+        }
+
+    @staticmethod
+    def _summarize_confirm(data: dict[str, Any]) -> dict[str, Any]:
+        return {"planId": data.get("planId"), "status": data.get("status")}
+
+    @staticmethod
+    def _summarize_generate(data: dict[str, Any]) -> dict[str, Any]:
+        schema = data.get("schema") or {}
+        validation = data.get("validation") or {}
+        elements = schema.get("elements") if isinstance(schema, dict) else None
+        return {
+            "validated": data.get("validated"),
+            "repairRounds": data.get("repairRounds"),
+            "truncated": data.get("truncated"),
+            "elementCount": len(elements) if isinstance(elements, list) else 0,
+            "errorCount": len(validation.get("errors") or []) if isinstance(validation, dict) else 0,
+            "warningCount": len(validation.get("warnings") or []) if isinstance(validation, dict) else 0,
+            "schema": schema,
         }
 
     @staticmethod
