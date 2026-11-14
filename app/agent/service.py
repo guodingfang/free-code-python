@@ -1,22 +1,18 @@
-import time
 import uuid
-from typing import Any, ClassVar
+from typing import ClassVar
 
+from app.agent.graph import AgentGraph
 from app.agent.models import AgentRun, AgentRunRequest, AgentStep
-from app.clients.java import JavaToolClient, JavaToolError
+from app.clients.java import JavaToolClient
 
 
 class AgentService:
-    """First read-only Agent workflow.
-
-    This is deliberately not an LLM loop yet. It proves the Python -> Java tool boundary,
-    run state and step trace without touching business data.
-    """
+    """Read-only Agent backed by a deterministic LangGraph."""
 
     _runs: ClassVar[dict[str, AgentRun]] = {}
 
     def __init__(self, client: JavaToolClient) -> None:
-        self._client = client
+        self._graph = AgentGraph(client)
 
     async def run(self, request: AgentRunRequest, authorization: str) -> AgentRun:
         run = AgentRun(
@@ -27,26 +23,14 @@ class AgentService:
         )
         self._runs[run.id] = run
         try:
-            if request.page_id:
-                await self._step(
-                    run,
-                    tool="get_page",
-                    call=lambda: self._client.get_page(request.page_id, authorization),
-                    summarize=self._summarize_page,
-                )
+            state = await self._graph.run(request.goal, request.page_id, authorization)
+            run.steps = [AgentStep(**step) for step in state.get("steps", [])]
+            run.result = state.get("result")
+            if state.get("error"):
+                run.status = "failed"
+                run.error = state["error"]
             else:
-                await self._step(
-                    run,
-                    tool="search_knowledge",
-                    call=lambda: self._client.search_knowledge(
-                        request.goal, authorization, page=1, page_size=5
-                    ),
-                    summarize=self._summarize_search,
-                )
-            run.status = "succeeded"
-        except JavaToolError as exc:
-            run.status = "failed"
-            run.error = f"{exc.code}: {exc.message}"
+                run.status = "succeeded"
         except Exception as exc:  # noqa: BLE001 - run should persist failure
             run.status = "failed"
             run.error = str(exc)
@@ -55,62 +39,3 @@ class AgentService:
     @classmethod
     def get(cls, run_id: str) -> AgentRun | None:
         return cls._runs.get(run_id)
-
-    async def _step(
-        self,
-        run: AgentRun,
-        tool: str,
-        call: Any,
-        summarize: Any,
-    ) -> None:
-        started = time.perf_counter()
-        try:
-            data = await call()
-        except Exception:
-            run.steps.append(
-                AgentStep(
-                    index=len(run.steps) + 1,
-                    tool=tool,
-                    status="failed",
-                    latency_ms=int((time.perf_counter() - started) * 1000),
-                )
-            )
-            raise
-        run.steps.append(
-            AgentStep(
-                index=len(run.steps) + 1,
-                tool=tool,
-                status="succeeded",
-                latency_ms=int((time.perf_counter() - started) * 1000),
-            )
-        )
-        run.result = summarize(data)
-
-    @staticmethod
-    def _summarize_page(data: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "pageId": data.get("pageId"),
-            "pageName": data.get("pageName"),
-            "moduleId": data.get("moduleId"),
-            "version": data.get("version"),
-            "elementCount": len(data.get("elements") or []),
-        }
-
-    @staticmethod
-    def _summarize_search(data: dict[str, Any]) -> dict[str, Any]:
-        items = data.get("list") or []
-        return {
-            "total": data.get("total"),
-            "returned": len(items),
-            "fallback": data.get("fallback"),
-            "citations": data.get("citations") or [],
-            "preview": [
-                {
-                    "documentId": item.get("documentId"),
-                    "title": item.get("title") or item.get("documentTitle"),
-                    "score": item.get("score"),
-                }
-                for item in items[:5]
-                if isinstance(item, dict)
-            ],
-        }

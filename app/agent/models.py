@@ -1,3 +1,5 @@
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -22,5 +24,5 @@ class AgentRun(BaseModel):
     page_id: str | None = None
     status: str
     steps: list[AgentStep] = Field(default_factory=list)
-    result: dict | None = None
+    result: dict[str, Any] | None = None
     error: str | None = None
