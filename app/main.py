@@ -18,6 +18,14 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def agent_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"code": 1001, "message": "参数校验失败", "data": exc.errors()},
+    )
+
+
 @app.exception_handler(AgentApiError)
 async def agent_api_error(_request: Request, exc: AgentApiError) -> JSONResponse:
     return JSONResponse(
