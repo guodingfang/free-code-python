@@ -155,7 +155,7 @@ class AgentGraph:
                 "填充",
                 "补全",
             )
-        ) or ("生成" in goal and "页面" in goal)
+        ) or "生成" in goal
         if "plan_page" in tools and "confirm_plan" not in tools and wants_generate:
             return "confirm_plan"
         if "confirm_plan" in tools and "generate_page" not in tools and wants_generate:

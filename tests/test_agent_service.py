@@ -343,3 +343,17 @@ async def test_develop_goal_triggers_plan_and_generate() -> None:
     ]
     assert run.result is not None
     assert "schema" in run.result
+
+@pytest.mark.asyncio
+async def test_generate_word_alone_triggers_page_generation() -> None:
+    service = AgentService(FakeJavaClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="营收总览生成", pageId="page-1"), "Bearer user-token"
+    )
+
+    assert [step.tool for step in run.steps] == [
+        "get_page",
+        "plan_page",
+        "confirm_plan",
+        "generate_page",
+    ]
