@@ -458,3 +458,23 @@ async def test_approve_rejects_stale_base_version() -> None:
         await service.approve(
             run.id, AgentApproveRequest(name="草稿"), "Bearer user-token"
         )
+
+@pytest.mark.asyncio
+async def test_failed_step_reports_error_in_answer() -> None:
+    from app.clients.java import JavaToolError
+
+    class Failing(FakeJavaClient):
+        async def plan_page(
+            self, goal: str, authorization: str, page_id: str | None = None
+        ) -> dict[str, Any]:
+            raise JavaToolError(1200, "AI 服务连接失败，请稍后重试")
+
+    service = AgentService(Failing(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="规划一个营收页面"), "Bearer user-token"
+    )
+
+    assert run.status == "failed"
+    assert run.answer is not None
+    assert "AI 服务连接失败" in run.answer
+    assert "已完成" not in run.answer

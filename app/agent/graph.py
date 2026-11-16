@@ -409,6 +409,9 @@ class AgentGraph:
                 return f"已生成页面草稿，校验={result.get('validated')}"
             if result.get("citations"):
                 return f"检索完成，返回 {len(result['citations'])} 条引用"
+        error = state.get("error")
+        if error:
+            return f"执行失败：{error}"
         return "已完成"
 
     @staticmethod
