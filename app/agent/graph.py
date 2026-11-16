@@ -26,6 +26,28 @@ class AgentState(TypedDict, total=False):
     error: str | None
 
 
+TRANSIENT_MARKERS = (
+    "连接失败",
+    "连接中断",
+    "响应超时",
+    "超时",
+    "繁忙",
+    "暂不可用",
+    "稍后重试",
+    "timeout",
+    "Timeout",
+)
+
+
+def _is_transient(exc: JavaToolError) -> bool:
+    """Upstream flakes are worth one retry; business rejections are not."""
+    if exc.code == 5000:
+        return True
+    if exc.code != 1200:
+        return False
+    return any(marker in exc.message for marker in TRANSIENT_MARKERS)
+
+
 class AgentGraph:
     """Bounded ReAct graph for read-only tools.
 
@@ -296,6 +318,7 @@ class AgentGraph:
                     plan_id, plan_json, state["authorization"]
                 ),
                 summarize=self._summarize_confirm,
+                retries=1,
             )
         if action == "generate_page":
             generate_plan_id: str | None = self._latest_plan_id(state)
@@ -326,6 +349,7 @@ class AgentGraph:
                     page_id=state.get("page_id"),
                 ),
                 summarize=lambda data: self._summarize_modify(data, base),
+                retries=1,
             )
         return await self._call(
             state,
@@ -334,6 +358,7 @@ class AgentGraph:
                 state["goal"], state["authorization"], page_id=state.get("page_id")
             ),
             summarize=self._summarize_plan,
+            retries=1,
         )
 
     @staticmethod
@@ -359,25 +384,36 @@ class AgentGraph:
         tool: str,
         call: Callable[[], Awaitable[dict[str, Any]]],
         summarize: Callable[[dict[str, Any]], dict[str, Any]],
+        retries: int = 0,
     ) -> AgentState:
         started = time.perf_counter()
         iteration = state.get("iteration", 0) + 1
-        try:
-            data = await call()
-        except JavaToolError as exc:
-            return {
-                "error": f"{exc.code}: {exc.message}",
-                "iteration": iteration,
-                "steps": [
-                    *state.get("steps", []),
-                    {
-                        "index": len(state.get("steps", [])) + 1,
-                        "tool": tool,
-                        "status": "failed",
-                        "latency_ms": int((time.perf_counter() - started) * 1000),
-                    },
-                ],
-            }
+        attempts = 0
+        data: dict[str, Any] | None = None
+        while True:
+            attempts += 1
+            try:
+                data = await call()
+                break
+            except JavaToolError as exc:
+                can_retry = attempts <= retries and _is_transient(exc)
+                if not can_retry:
+                    return {
+                        "error": f"{exc.code}: {exc.message}",
+                        "iteration": iteration,
+                        "steps": [
+                            *state.get("steps", []),
+                            {
+                                "index": len(state.get("steps", [])) + 1,
+                                "tool": tool,
+                                "status": "failed",
+                                "detail": f"尝试 {attempts} 次",
+                                "latency_ms": int((time.perf_counter() - started) * 1000),
+                            },
+                        ],
+                    }
+        if data is None:
+            raise RuntimeError("tool call produced no data")
         summary = summarize(data)
         return {
             "result": summary,
@@ -392,6 +428,7 @@ class AgentGraph:
                     "index": len(state.get("steps", [])) + 1,
                     "tool": tool,
                     "status": "succeeded",
+                    "detail": f"重试 {attempts - 1} 次后成功" if attempts > 1 else None,
                     "latency_ms": int((time.perf_counter() - started) * 1000),
                 },
             ],

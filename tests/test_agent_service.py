@@ -478,3 +478,57 @@ async def test_failed_step_reports_error_in_answer() -> None:
     assert run.answer is not None
     assert "AI 服务连接失败" in run.answer
     assert "已完成" not in run.answer
+
+
+@pytest.mark.asyncio
+async def test_transient_plan_failure_retries_once() -> None:
+    from app.clients.java import JavaToolError
+
+    calls = {"n": 0}
+
+    class Flaky(FakeJavaClient):
+        async def plan_page(
+            self, goal: str, authorization: str, page_id: str | None = None
+        ) -> dict[str, Any]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise JavaToolError(1200, "AI 服务连接失败，请稍后重试")
+            return {
+                "planId": "plan-1",
+                "summary": "ok",
+                "confidence": "high",
+                "sections": [],
+                "citations": [],
+                "risks": [],
+                "openQuestions": [],
+                "warnings": [],
+                "plan": {"summary": "ok"},
+            }
+
+    service = AgentService(Flaky(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(AgentRunRequest(goal="规划一个营收页面"), "Bearer user-token")
+
+    assert calls["n"] == 2
+    assert run.steps[0].status == "succeeded"
+    assert run.steps[0].detail == "重试 1 次后成功"
+
+
+@pytest.mark.asyncio
+async def test_business_plan_failure_is_not_retried() -> None:
+    from app.clients.java import JavaToolError
+
+    calls = {"n": 0}
+
+    class Rejected(FakeJavaClient):
+        async def plan_page(
+            self, goal: str, authorization: str, page_id: str | None = None
+        ) -> dict[str, Any]:
+            calls["n"] += 1
+            raise JavaToolError(1003, "无权限")
+
+    service = AgentService(Rejected(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(AgentRunRequest(goal="规划一个营收页面"), "Bearer user-token")
+
+    assert calls["n"] == 1
+    assert run.status == "failed"
+    assert "无权限" in run.answer
