@@ -4,6 +4,7 @@ from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.schema import normalize_dotted_keys
 from app.clients.java import JavaToolClient, JavaToolError
 from app.clients.llm import LlmClient
 
@@ -405,7 +406,8 @@ class AgentGraph:
 
     @staticmethod
     def _summarize_generate(data: dict[str, Any]) -> dict[str, Any]:
-        schema = data.get("schema") or {}
+        raw_schema = data.get("schema")
+        schema = normalize_dotted_keys(raw_schema) if isinstance(raw_schema, dict) else {}
         validation = data.get("validation") or {}
         elements = schema.get("elements") if isinstance(schema, dict) else None
         return {
