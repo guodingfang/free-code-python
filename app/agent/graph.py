@@ -238,7 +238,10 @@ class AgentGraph:
                 state,
                 tool="generate_page",
                 call=lambda: self._client.generate_page(
-                    generate_plan_id, state["authorization"], page_id=state.get("page_id")
+                    generate_plan_id,
+                    state["authorization"],
+                    page_id=state.get("page_id"),
+                    page_schema=self._latest_page_schema(state),
                 ),
                 summarize=self._summarize_generate,
             )
@@ -334,7 +337,17 @@ class AgentGraph:
             "moduleId": data.get("moduleId"),
             "version": data.get("version"),
             "elementCount": len(data.get("elements") or []),
+            "schema": data,
         }
+
+    @staticmethod
+    def _latest_page_schema(state: AgentState) -> dict[str, Any] | None:
+        for item in reversed(state.get("observations", [])):
+            if item.get("tool") == "get_page":
+                result = item.get("result")
+                if isinstance(result, dict) and isinstance(result.get("schema"), dict):
+                    return cast(dict[str, Any], result["schema"])
+        return None
 
     @staticmethod
     def _summarize_search(data: dict[str, Any]) -> dict[str, Any]:

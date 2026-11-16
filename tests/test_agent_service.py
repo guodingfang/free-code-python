@@ -25,6 +25,7 @@ class FakeLlm:
 
 
 class FakeJavaClient:
+    last_page_schema: dict[str, Any] | None = None
     async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         return {
@@ -86,10 +87,15 @@ class FakeJavaClient:
         return {"planId": plan_id, "status": "confirmed"}
 
     async def generate_page(
-        self, plan_id: str, authorization: str, page_id: str | None = None
+        self,
+        plan_id: str,
+        authorization: str,
+        page_id: str | None = None,
+        page_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         assert plan_id == "plan-1"
+        FakeJavaClient.last_page_schema = page_schema
         return {
             "schema": {"elements": [{"id": "root"}]},
             "validated": True,
@@ -293,3 +299,27 @@ async def test_run_history_filters_by_user_and_status() -> None:
     assert total == 1
     assert rows[0].user_id == user_a
     assert rows[0].goal == "user-a 查询"
+
+@pytest.mark.asyncio
+async def test_generate_receives_current_page_schema() -> None:
+    schema = {
+        "pageId": "page-1",
+        "pageName": "当前页面",
+        "elements": [{"id": "root"}],
+        "elementsMap": {},
+        "apis": {},
+        "dicts": [],
+        "variables": [],
+        "events": [],
+    }
+
+    class PageFake(FakeJavaClient):
+        async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
+            return schema
+
+    service = AgentService(PageFake(), SequenceLlm(["plan_page"]))  # type: ignore[arg-type]
+    await service.run(
+        AgentRunRequest(goal="规划并生成页面", pageId="page-1"), "Bearer user-token"
+    )
+
+    assert FakeJavaClient.last_page_schema == schema

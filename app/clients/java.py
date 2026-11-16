@@ -94,12 +94,15 @@ class JavaToolClient:
         plan_id: str,
         authorization: str,
         page_id: str | None = None,
+        page_schema: dict[str, Any] | None = None,
         message: str | None = None,
         timeout_seconds: float = 240.0,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"planId": plan_id}
         if page_id:
             payload["pageId"] = page_id
+        if page_schema:
+            payload["pageSchema"] = page_schema
         if message:
             payload["message"] = message
         headers = {"Authorization": authorization, "Content-Type": "application/json"}

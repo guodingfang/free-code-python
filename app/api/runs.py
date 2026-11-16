@@ -5,7 +5,7 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, status
 from sse_starlette.sse import EventSourceResponse
 
 from app.agent.approve import AgentApproveRequest
@@ -13,6 +13,7 @@ from app.agent.models import AgentRun, AgentRunListRequest, AgentRunRequest
 from app.agent.publish import AgentPublishRequest
 from app.agent.registry import run_registry
 from app.agent.service import AgentService
+from app.api.envelope import AgentApiError, fail_data, ok
 from app.clients.java import JavaToolClient
 from app.clients.llm import LlmClient
 from app.config import Settings, get_settings
@@ -39,7 +40,7 @@ def _llm(settings: Settings = Depends(get_settings)) -> LlmClient:  # noqa: B008
 
 
 def _user_id(authorization: str) -> str:
-    """Decode the already-gateway-verified JWT subject for history ownership."""
+    """Decode the gateway-verified JWT subject for history ownership."""
     try:
         token = authorization.removeprefix("Bearer ").strip()
         payload = token.split(".")[1]
@@ -53,24 +54,29 @@ def _user_id(authorization: str) -> str:
 async def _owned_run(run_id: str, user_id: str) -> AgentRun:
     run = await AgentService.get(run_id)
     if run is None or (user_id and run.user_id != user_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
+        raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, "run not found")
     return run
 
 
-@router.post("/runs", response_model=AgentRun)
+def _sse_data(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False)
+
+
+@router.post("/runs")
 async def create_run(
     request: AgentRunRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
     llm: LlmClient = Depends(_llm),  # noqa: B008
-) -> AgentRun:
+) -> dict[str, Any]:
     if not authorization:
         await client.aclose()
         await llm.aclose()
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     service = AgentService(client, llm)
     try:
-        return await service.run(request, authorization, user_id=_user_id(authorization))
+        run = await service.run(request, authorization, user_id=_user_id(authorization))
+        return ok(run.model_dump())
     finally:
         await client.aclose()
         await llm.aclose()
@@ -82,94 +88,96 @@ async def list_runs(
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
 ) -> dict[str, Any]:
     if not authorization:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
-    user_id = _user_id(authorization)
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     runs, total = await AgentService.list(
-        user_id, request.page, request.page_size, request.status
+        _user_id(authorization), request.page, request.page_size, request.status
     )
-    return {
-        "list": [run.model_dump() for run in runs],
-        "total": total,
-        "page": request.page,
-        "pageSize": request.page_size,
-    }
+    return ok(
+        {
+            "list": [run.model_dump() for run in runs],
+            "total": total,
+            "page": request.page,
+            "pageSize": request.page_size,
+        }
+    )
 
 
-@router.get("/runs/{run_id}", response_model=AgentRun)
+@router.get("/runs/{run_id}")
 async def get_run(
     run_id: str,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-) -> AgentRun:
+) -> dict[str, Any]:
     if not authorization:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
-    return await _owned_run(run_id, _user_id(authorization))
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    run = await _owned_run(run_id, _user_id(authorization))
+    return ok(run.model_dump())
 
 
-@router.post("/runs/{run_id}/approve", response_model=AgentRun)
+@router.post("/runs/{run_id}/approve")
 async def approve_run(
     run_id: str,
     request: AgentApproveRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
-) -> AgentRun:
+) -> dict[str, Any]:
     if not authorization:
         await client.aclose()
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     try:
-        return await AgentService(client).approve(
+        run = await AgentService(client).approve(
             run_id, request, authorization, user_id=_user_id(authorization)
         )
+        return ok(run.model_dump())
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise AgentApiError(status.HTTP_400_BAD_REQUEST, 1200, str(exc)) from exc
     finally:
         await client.aclose()
 
 
-@router.post("/runs/{run_id}/publish", response_model=AgentRun)
+@router.post("/runs/{run_id}/publish")
 async def publish_run(
     run_id: str,
     request: AgentPublishRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
-) -> AgentRun:
+) -> dict[str, Any]:
     if not authorization:
         await client.aclose()
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     try:
-        return await AgentService(client).publish(
+        run = await AgentService(client).publish(
             run_id, request, authorization, user_id=_user_id(authorization)
         )
+        return ok(run.model_dump())
     except LookupError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise AgentApiError(status.HTTP_400_BAD_REQUEST, 1200, str(exc)) from exc
     finally:
         await client.aclose()
 
 
-@router.post("/runs/{run_id}/cancel", response_model=AgentRun)
+@router.post("/runs/{run_id}/cancel")
 async def cancel_run(
     run_id: str,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-) -> AgentRun:
+) -> dict[str, Any]:
     if not authorization:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     run = await _owned_run(run_id, _user_id(authorization))
     task = run_registry.cancel(run_id)
     if task is None:
         if run.status == "cancelled":
-            return run
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="没有可取消的运行中任务",
-        )
+            return ok(run.model_dump())
+        raise AgentApiError(status.HTTP_409_CONFLICT, 1200, "没有可取消的运行中任务")
     try:
         await asyncio.wait_for(task, timeout=2)
     except (TimeoutError, asyncio.CancelledError):
         pass
-    return await AgentService.get(run_id) or run
+    current = await AgentService.get(run_id) or run
+    return ok(current.model_dump())
 
 
 @router.post("/stream")
@@ -182,7 +190,7 @@ async def stream_run(
     if not authorization:
         await client.aclose()
         await llm.aclose()
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
 
     run_id = str(uuid.uuid4())
 
@@ -193,7 +201,7 @@ async def stream_run(
         try:
             yield {
                 "event": "run.started",
-                "data": json.dumps({"runId": run_id, "goal": request.goal}),
+                "data": _sse_data(ok({"runId": run_id, "goal": request.goal})),
             }
             sent = 0
             last: AgentRun | None = None
@@ -203,14 +211,21 @@ async def stream_run(
                 for step in run.steps[sent:]:
                     yield {
                         "event": "step.completed",
-                        "data": json.dumps(step.model_dump(), ensure_ascii=False),
+                        "data": _sse_data(ok(step.model_dump())),
                     }
                 sent = len(run.steps)
                 last = run
             if last is None:
                 raise RuntimeError("Agent 没有返回运行状态")
-            event = "run.completed" if last.status == "succeeded" else "run.failed"
-            yield {"event": event, "data": json.dumps(last.model_dump(), ensure_ascii=False)}
+            if last.status == "succeeded":
+                yield {"event": "run.completed", "data": _sse_data(ok(last.model_dump()))}
+            else:
+                yield {
+                    "event": "run.failed",
+                    "data": _sse_data(
+                        fail_data(1200, last.error or "Agent 执行失败", last.model_dump())
+                    ),
+                }
         finally:
             run_registry.unregister(run_id)
             await client.aclose()
