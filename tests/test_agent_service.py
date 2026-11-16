@@ -2,6 +2,7 @@ from typing import Any
 
 import pytest
 
+from app.agent.approve import AgentApproveRequest
 from app.agent.models import AgentRunRequest
 from app.agent.service import AgentService
 
