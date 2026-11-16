@@ -1,5 +1,6 @@
 import json
 import logging
+from datetime import datetime
 from typing import Any
 
 import redis.asyncio as redis
@@ -8,14 +9,14 @@ from app.agent.models import AgentRun
 
 logger = logging.getLogger(__name__)
 
-TTL_SECONDS = 24 * 60 * 60
+TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 class RunStore:
-    """AgentRun persistence.
+    """AgentRun persistence and per-user history.
 
-    Redis is used when configured; otherwise an in-memory store keeps tests and
-    local development usable. This is Agent state only, never business data.
+    Redis stores one key per run and a ZSET per user for history. In-memory
+    fallback keeps tests/local development usable. This is Agent state only.
     """
 
     def __init__(self) -> None:
@@ -34,6 +35,10 @@ class RunStore:
             await self._redis.set(
                 f"free-agent:run:{run.id}", run.model_dump_json(), ex=TTL_SECONDS
             )
+            owner = run.user_id or "anonymous"
+            index_key = f"free-agent:runs:user:{owner}"
+            await self._redis.zadd(index_key, {run.id: _score(run)})
+            await self._redis.expire(index_key, TTL_SECONDS)
         except Exception as exc:  # noqa: BLE001 - state persistence must not break runs
             logger.warning("AgentRun Redis 写入失败: %s", exc)
 
@@ -47,6 +52,47 @@ class RunStore:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("AgentRun Redis 读取失败: %s", exc)
         return self._runs.get(run_id)
+
+    async def list(
+        self,
+        user_id: str,
+        page: int = 1,
+        page_size: int = 20,
+        status: str | None = None,
+    ) -> tuple[list[AgentRun], int]:
+        owner = user_id or "anonymous"
+        if self._redis is not None:
+            try:
+                ids = await self._redis.zrevrange(f"free-agent:runs:user:{owner}", 0, -1)
+                runs: list[AgentRun] = []
+                for run_id in ids:
+                    run = await self.get(str(run_id))
+                    if run is not None and (not status or run.status == status):
+                        runs.append(run)
+                total = len(runs)
+                start = (page - 1) * page_size
+                return runs[start:start + page_size], total
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("AgentRun Redis 列表失败: %s", exc)
+        runs = [
+            run
+            for run in self._runs.values()
+            if (run.user_id or "anonymous") == owner
+            and (not status or run.status == status)
+        ]
+        runs.sort(key=lambda item: item.created_at or "", reverse=True)
+        total = len(runs)
+        start = (page - 1) * page_size
+        return runs[start:start + page_size], total
+
+
+def _score(run: AgentRun) -> float:
+    if not run.created_at:
+        return 0
+    try:
+        return datetime.fromisoformat(run.created_at).timestamp()
+    except ValueError:
+        return 0
 
 
 run_store = RunStore()

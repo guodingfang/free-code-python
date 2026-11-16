@@ -20,6 +20,7 @@ class AgentStep(BaseModel):
 
 class AgentRun(BaseModel):
     id: str
+    user_id: str = ""
     goal: str
     page_id: str | None = None
     status: str
@@ -29,4 +30,13 @@ class AgentRun(BaseModel):
     approval_required: bool = False
     saved_page_id: str | None = None
     published: bool = False
+    created_at: str | None = None
     error: str | None = None
+
+
+class AgentRunListRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100, alias="pageSize")
+    status: str | None = None

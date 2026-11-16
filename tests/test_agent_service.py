@@ -278,3 +278,18 @@ async def test_run_registry_cancel() -> None:
     registry.register("r1", task)
     assert registry.cancel("r1") is task
     task.cancel()
+
+@pytest.mark.asyncio
+async def test_run_history_filters_by_user_and_status() -> None:
+    import uuid
+
+    service = AgentService(FakeJavaClient(), FakeLlm("search_knowledge"))  # type: ignore[arg-type]
+    user_a = f"u1-{uuid.uuid4()}"
+    user_b = f"u2-{uuid.uuid4()}"
+    await service.run(AgentRunRequest(goal="user-a 查询"), "Bearer user-token", user_id=user_a)
+    await service.run(AgentRunRequest(goal="user-b 查询"), "Bearer user-token", user_id=user_b)
+
+    rows, total = await AgentService.list(user_a, page=1, page_size=20)
+    assert total == 1
+    assert rows[0].user_id == user_a
+    assert rows[0].goal == "user-a 查询"
