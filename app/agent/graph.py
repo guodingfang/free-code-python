@@ -13,6 +13,8 @@ class AgentState(TypedDict, total=False):
     goal: str
     page_id: str | None
     authorization: str
+    history: str
+    base_schema: dict[str, Any] | None
     action: str
     steps: list[dict[str, Any]]
     result: dict[str, Any] | None
@@ -52,7 +54,12 @@ class AgentGraph:
         self._graph = self._build()
 
     async def run(
-        self, goal: str, page_id: str | None, authorization: str
+        self,
+        goal: str,
+        page_id: str | None,
+        authorization: str,
+        history: str = "",
+        base_schema: dict[str, Any] | None = None,
     ) -> AgentState:
         return cast(
             AgentState,
@@ -61,6 +68,8 @@ class AgentGraph:
                     "goal": goal,
                     "page_id": page_id,
                     "authorization": authorization,
+                    "history": history,
+                    "base_schema": base_schema,
                     "steps": [],
                     "observations": [],
                     "result": None,
@@ -73,13 +82,20 @@ class AgentGraph:
         )
 
     async def stream(
-        self, goal: str, page_id: str | None, authorization: str
+        self,
+        goal: str,
+        page_id: str | None,
+        authorization: str,
+        history: str = "",
+        base_schema: dict[str, Any] | None = None,
     ) -> AsyncIterator[AgentState]:
         async for state in self._graph.astream(
             {
                 "goal": goal,
                 "page_id": page_id,
                 "authorization": authorization,
+                "history": history,
+                "base_schema": base_schema,
                 "steps": [],
                 "observations": [],
                 "result": None,
@@ -118,7 +134,9 @@ class AgentGraph:
         if rule_action:
             return {"action": rule_action}
         if self._llm is not None and self._llm.enabled:
-            decision = await self._llm.next_action(state["goal"], state.get("observations", []))
+            decision = await self._llm.next_action(
+                state["goal"], state.get("observations", []), state.get("history", "")
+            )
             if decision:
                 action = decision.get("action")
                 if action == "final":
@@ -142,6 +160,22 @@ class AgentGraph:
         goal = state.get("goal", "")
         observations = state.get("observations", [])
         tools = {item.get("tool") for item in observations}
+        base_schema = state.get("base_schema")
+        follow_up = bool(base_schema) and any(
+            word in goal
+            for word in (
+                "再",
+                "继续",
+                "修改",
+                "调整",
+                "改",
+                "增加",
+                "删除",
+                "优化",
+                "大一点",
+                "小一点",
+            )
+        )
         wants_generate = any(
             word in goal
             for word in (
@@ -156,6 +190,14 @@ class AgentGraph:
                 "补全",
             )
         ) or "生成" in goal
+        if follow_up:
+            if "generate_page" in tools:
+                return "final"
+            if "plan_page" not in tools:
+                return "plan_page"
+            if "confirm_plan" not in tools:
+                return "confirm_plan"
+            return "generate_page"
         if "plan_page" in tools and "confirm_plan" not in tools and wants_generate:
             return "confirm_plan"
         if "confirm_plan" in tools and "generate_page" not in tools and wants_generate:
@@ -354,12 +396,15 @@ class AgentGraph:
 
     @staticmethod
     def _latest_page_schema(state: AgentState) -> dict[str, Any] | None:
+        base = state.get("base_schema")
+        if isinstance(base, dict) and base.get("elements"):
+            return base
         for item in reversed(state.get("observations", [])):
             if item.get("tool") == "get_page":
                 result = item.get("result")
                 if isinstance(result, dict) and isinstance(result.get("schema"), dict):
                     return cast(dict[str, Any], result["schema"])
-        return None
+        return base if isinstance(base, dict) else None
 
     @staticmethod
     def _summarize_search(data: dict[str, Any]) -> dict[str, Any]:

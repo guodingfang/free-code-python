@@ -9,7 +9,13 @@ from fastapi import APIRouter, Depends, Header, status
 from sse_starlette.sse import EventSourceResponse
 
 from app.agent.approve import AgentApproveRequest
-from app.agent.models import AgentRun, AgentRunListRequest, AgentRunRequest
+from app.agent.models import (
+    AgentConversationCreateRequest,
+    AgentConversationListRequest,
+    AgentRun,
+    AgentRunListRequest,
+    AgentRunRequest,
+)
 from app.agent.publish import AgentPublishRequest
 from app.agent.registry import run_registry
 from app.agent.service import AgentService
@@ -62,6 +68,71 @@ def _sse_data(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _summary_run(run: AgentRun) -> dict[str, Any]:
+    data = run.model_dump()
+    result = data.get("result")
+    if isinstance(result, dict):
+        data["result"] = {
+            "kind": result.get("kind"),
+            "summary": result.get("summary") or {},
+        }
+    return data
+
+
+@router.post("/conversations")
+async def create_conversation(
+    request: AgentConversationCreateRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    client: JavaToolClient = Depends(_client),  # noqa: B008
+) -> dict[str, Any]:
+    if not authorization:
+        await client.aclose()
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        conversation = await AgentService(client).create_conversation(
+            _user_id(authorization), request.title, request.page_id
+        )
+        return ok(conversation.model_dump())
+    finally:
+        await client.aclose()
+
+
+@router.post("/conversations/list")
+async def list_conversations(
+    request: AgentConversationListRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    rows, total = await AgentService.list_conversations(
+        _user_id(authorization), request.page, request.page_size
+    )
+    return ok(
+        {
+            "list": [row.model_dump() for row in rows],
+            "total": total,
+            "page": request.page,
+            "pageSize": request.page_size,
+        }
+    )
+
+
+@router.get("/conversations/{conversation_id}")
+async def get_conversation(
+    conversation_id: str,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        detail = await AgentService(None).get_conversation(  # type: ignore[arg-type]
+            conversation_id, _user_id(authorization)
+        )
+        return ok(detail.model_dump())
+    except LookupError as exc:
+        raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc)) from exc
+
+
 @router.post("/runs")
 async def create_run(
     request: AgentRunRequest,
@@ -94,7 +165,7 @@ async def list_runs(
     )
     return ok(
         {
-            "list": [run.model_dump() for run in runs],
+            "list": [_summary_run(run) for run in runs],
             "total": total,
             "page": request.page,
             "pageSize": request.page_size,

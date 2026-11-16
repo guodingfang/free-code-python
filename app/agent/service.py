@@ -2,10 +2,18 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 
 from app.agent.approve import AgentApproveRequest
-from app.agent.graph import AgentGraph
-from app.agent.models import AgentRun, AgentRunRequest, AgentStep
+from app.agent.conversation_store import conversation_store
+from app.agent.graph import AgentGraph, AgentState
+from app.agent.models import (
+    AgentConversation,
+    AgentConversationDetail,
+    AgentRun,
+    AgentRunRequest,
+    AgentStep,
+)
 from app.agent.publish import AgentPublishRequest
 from app.agent.schema import normalize_dotted_keys
 from app.agent.store import run_store
@@ -14,11 +22,77 @@ from app.clients.llm import LlmClient
 
 
 class AgentService:
-    """Read-only Agent with explicit approval for page writes."""
+    """Agent with per-run ReAct and optional conversation history."""
 
     def __init__(self, client: JavaToolClient, llm: LlmClient | None = None) -> None:
         self._client = client
         self._graph = AgentGraph(client, llm)
+
+    @staticmethod
+    def _build_result(state: AgentState) -> dict[str, Any] | None:
+        last = state.get("result")
+        if not isinstance(last, dict):
+            return None
+        observations = state.get("observations", [])
+        tools = [item.get("tool") for item in observations if isinstance(item, dict)]
+        result = dict(last)
+        artifacts: dict[str, Any] = {}
+        kind = "noop"
+        summary: dict[str, Any] = {}
+        if "generate_page" in tools:
+            kind = "page_draft"
+            schema = result.get("schema")
+            if isinstance(schema, dict):
+                artifacts["schema"] = schema
+            summary = {
+                key: result.get(key)
+                for key in ("validated", "elementCount", "errorCount", "warningCount")
+                if key in result
+            }
+        elif "plan_page" in tools:
+            kind = "plan"
+            plan = result.get("plan")
+            artifacts["planId"] = result.get("planId")
+            if isinstance(plan, dict):
+                artifacts["plan"] = plan
+            summary = {
+                key: result.get(key)
+                for key in (
+                    "planId",
+                    "confidence",
+                    "sectionCount",
+                    "citationCount",
+                    "openQuestionCount",
+                    "riskCount",
+                )
+                if key in result
+            }
+        elif "search_knowledge" in tools:
+            kind = "search"
+            summary = {
+                key: result.get(key)
+                for key in ("total", "returned", "fallback")
+                if key in result
+            }
+            if isinstance(result.get("citations"), list):
+                artifacts["citations"] = result["citations"]
+        elif "list_components" in tools:
+            kind = "components"
+            summary = {"total": result.get("total")}
+        elif "list_metrics" in tools:
+            kind = "metrics"
+            summary = {"total": result.get("total")}
+        elif "get_page" in tools:
+            kind = "page"
+            summary = {
+                key: result.get(key)
+                for key in ("pageId", "pageName", "version", "elementCount")
+                if key in result
+            }
+        result["kind"] = kind
+        result["summary"] = summary
+        result["artifacts"] = artifacts
+        return result
 
     async def run(
         self, request: AgentRunRequest, authorization: str, user_id: str = ""
@@ -37,20 +111,54 @@ class AgentService:
         run_id: str | None = None,
         user_id: str = "",
     ) -> AsyncIterator[AgentRun]:
+        conversation: AgentConversation | None = None
+        history = ""
+        base_schema: dict[str, Any] | None = None
+        page_id = request.page_id
+
+        if request.conversation_id:
+            conversation = await conversation_store.get(request.conversation_id)
+            if conversation is None or (user_id and conversation.user_id != user_id):
+                raise LookupError("conversation not found")
+            page_id = page_id or conversation.page_id
+            messages = await conversation_store.messages(conversation.id)
+            history = "\n".join(
+                f"{message.role}: {message.content}" for message in messages[-10:]
+            )
+            if conversation.last_run_id:
+                previous = await run_store.get(conversation.last_run_id)
+                if previous is not None:
+                    page_id = page_id or previous.page_id
+                    if isinstance(previous.result, dict):
+                        candidate = previous.result.get("schema")
+                        if isinstance(candidate, dict):
+                            base_schema = normalize_dotted_keys(candidate)
+
         run = AgentRun(
             id=run_id or str(uuid.uuid4()),
             user_id=user_id,
+            conversation_id=conversation.id if conversation else None,
             goal=request.goal,
-            page_id=request.page_id,
+            page_id=page_id,
             status="running",
             created_at=datetime.now(UTC).isoformat(),
         )
+        if conversation is not None:
+            await conversation_store.append(
+                conversation.id, run.id, "user", request.goal
+            )
         await run_store.save(run)
         yield run.model_copy(deep=True)
         try:
-            async for state in self._graph.stream(request.goal, request.page_id, authorization):
+            async for state in self._graph.stream(
+                request.goal,
+                page_id,
+                authorization,
+                history=history,
+                base_schema=base_schema,
+            ):
                 run.steps = [AgentStep(**step) for step in state.get("steps", [])]
-                run.result = state.get("result")
+                run.result = self._build_result(state)
                 run.answer = state.get("final_answer")
                 run.approval_required = bool(
                     isinstance(run.result, dict) and run.result.get("schema") is not None
@@ -71,6 +179,39 @@ class AgentService:
             run.error = str(exc)
             await run_store.save(run)
             yield run.model_copy(deep=True)
+        finally:
+            if conversation is not None:
+                await conversation_store.append(
+                    conversation.id,
+                    run.id,
+                    "assistant",
+                    run.answer or run.error or "",
+                )
+                conversation.page_id = run.page_id or conversation.page_id
+                conversation.last_run_id = run.id
+                await conversation_store.save(conversation)
+
+    @staticmethod
+    async def create_conversation(
+        user_id: str, title: str = "", page_id: str | None = None
+    ) -> AgentConversation:
+        return await conversation_store.create(user_id, title, page_id)
+
+    @staticmethod
+    async def get_conversation(
+        conversation_id: str, user_id: str = ""
+    ) -> AgentConversationDetail:
+        conversation = await conversation_store.get(conversation_id)
+        if conversation is None or (user_id and conversation.user_id != user_id):
+            raise LookupError("conversation not found")
+        messages = await conversation_store.messages(conversation_id)
+        return AgentConversationDetail(conversation=conversation, messages=messages)
+
+    @staticmethod
+    async def list_conversations(
+        user_id: str, page: int = 1, page_size: int = 20
+    ) -> tuple[list[AgentConversation], int]:
+        return await conversation_store.list_conversations(user_id, page, page_size)
 
     async def approve(
         self,

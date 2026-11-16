@@ -40,7 +40,7 @@ class LlmClient:
         return bool(self._base_url and self._model)
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]]
+        self, goal: str, observations: list[dict[str, Any]], history: str = ""
     ) -> dict[str, str] | None:
         if not self.enabled:
             return None
@@ -65,6 +65,7 @@ class LlmClient:
                     "role": "user",
                     "content": (
                         f"目标：{goal}\n"
+                        f"历史：{history[:4000]}\n"
                         f"已观察：{json.dumps(observations, ensure_ascii=False)[:6000]}"
                     ),
                 },

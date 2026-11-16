@@ -15,7 +15,7 @@ class FakeLlm:
         self.calls = 0
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]]
+        self, goal: str, observations: list[dict[str, Any]], history: str = ""
     ) -> dict[str, str]:
         assert goal
         self.calls += 1
@@ -191,7 +191,7 @@ class SequenceLlm:
         self.index = 0
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]]
+        self, goal: str, observations: list[dict[str, Any]], history: str = ""
     ) -> dict[str, str]:
         assert goal
         if self.index >= len(self.actions):
@@ -357,3 +357,32 @@ async def test_generate_word_alone_triggers_page_generation() -> None:
         "confirm_plan",
         "generate_page",
     ]
+
+@pytest.mark.asyncio
+async def test_conversation_keeps_history_and_follow_up() -> None:
+    service = AgentService(FakeJavaClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    conversation = await service.create_conversation("u-conv", "营收会话")
+    first = await service.run(
+        AgentRunRequest(
+            goal="营收总览生成",
+            pageId="page-1",
+            conversationId=conversation.id,
+        ),
+        "Bearer user-token",
+        user_id="u-conv",
+    )
+    assert first.result is not None
+    assert first.result["kind"] == "page_draft"
+    assert first.result["artifacts"]["schema"]
+
+    second = await service.run(
+        AgentRunRequest(goal="再大一点", conversationId=conversation.id),
+        "Bearer user-token",
+        user_id="u-conv",
+    )
+    assert second.page_id == "page-1"
+    assert second.conversation_id == conversation.id
+    assert second.status == "succeeded"
+
+    detail = await AgentService.get_conversation(conversation.id, "u-conv")
+    assert len(detail.messages) >= 4

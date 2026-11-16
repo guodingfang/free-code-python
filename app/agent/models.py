@@ -8,6 +8,7 @@ class AgentRunRequest(BaseModel):
 
     goal: str = Field(min_length=1, max_length=4000)
     page_id: str | None = Field(default=None, alias="pageId")
+    conversation_id: str | None = Field(default=None, alias="conversationId")
 
 
 class AgentStep(BaseModel):
@@ -18,9 +19,16 @@ class AgentStep(BaseModel):
     latency_ms: int = 0
 
 
+class AgentRunResult(BaseModel):
+    kind: str = "noop"
+    summary: dict[str, Any] = Field(default_factory=dict)
+    artifacts: dict[str, Any] = Field(default_factory=dict)
+
+
 class AgentRun(BaseModel):
     id: str
     user_id: str = ""
+    conversation_id: str | None = None
     goal: str
     page_id: str | None = None
     status: str
@@ -40,3 +48,41 @@ class AgentRunListRequest(BaseModel):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100, alias="pageSize")
     status: str | None = None
+
+
+class AgentConversation(BaseModel):
+    id: str
+    user_id: str
+    title: str = ""
+    page_id: str | None = None
+    last_run_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class AgentMessage(BaseModel):
+    id: str
+    conversation_id: str
+    run_id: str | None = None
+    role: str
+    content: str
+    created_at: str
+
+
+class AgentConversationDetail(BaseModel):
+    conversation: AgentConversation
+    messages: list[AgentMessage] = Field(default_factory=list)
+
+
+class AgentConversationCreateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    title: str = Field(default="", max_length=200)
+    page_id: str | None = Field(default=None, alias="pageId")
+
+
+class AgentConversationListRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100, alias="pageSize")
