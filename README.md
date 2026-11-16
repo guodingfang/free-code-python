@@ -59,3 +59,32 @@ Do not commit tokens or credentials.
 
 The service is internal-only. It should be reached through `free-gateway` at `/api/agent/**`
 and must not publish a host port in production.
+
+## MCP Server
+
+只暴露只读工具：
+
+```text
+search_knowledge
+get_page
+list_components
+list_metrics
+```
+
+启动：
+
+```bash
+$env:FREE_AGENT_MCP_TOKEN="<user-jwt>"
+$env:FREE_AGENT_MCP_TRANSPORT="stdio"   # 或 sse
+python -m app.mcp_server
+```
+
+SSE 模式：
+
+```text
+FREE_AGENT_MCP_HOST=127.0.0.1
+FREE_AGENT_MCP_PORT=8090
+FREE_AGENT_MCP_TRANSPORT=sse
+```
+
+MCP Server 仍然通过 Java 工具 API 访问业务能力，不直连数据库；写页面不通过 MCP 暴露。
