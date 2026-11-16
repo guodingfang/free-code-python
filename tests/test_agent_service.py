@@ -53,6 +53,21 @@ class FakeJavaClient:
         assert authorization == "Bearer user-token"
         return {"total": 1, "list": [{"code": "REV_TOTAL_FEE", "name": "持仓总电费", "unit": "元"}]}
 
+    async def create_page(
+        self, name: str, description: str | None, authorization: str
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert name
+        return {"id": "page-1"}
+
+    async def update_page(
+        self, page_id: str, schema: dict[str, Any], authorization: str
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert page_id == "page-1"
+        assert schema
+        return {"id": page_id}
+
     async def confirm_plan(
         self, plan_id: str, plan: dict[str, Any], authorization: str
     ) -> dict[str, Any]:
@@ -198,3 +213,27 @@ async def test_plan_then_generate_returns_draft() -> None:
     assert [step.tool for step in run.steps] == ["plan_page", "confirm_plan", "generate_page"]
     assert run.result is not None
     assert run.result["validated"] is True
+
+@pytest.mark.asyncio
+async def test_approve_saves_generated_draft() -> None:
+
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
+    )
+    run = await service.run(
+        AgentRunRequest(goal="规划并生成页面"), "Bearer user-token"
+    )
+    approved = await service.approve(
+        run.id, AgentApproveRequest(name="营收草稿"), "Bearer user-token"
+    )
+
+    assert approved.saved_page_id == "page-1"
+    assert approved.approval_required is False
+
+@pytest.mark.asyncio
+async def test_approve_normalizes_dotted_schema_keys() -> None:
+    from app.agent.schema import normalize_dotted_keys
+
+    normalized = normalize_dotted_keys({"config": {"props": {"formItem.name": "x"}}})
+    assert normalized == {"config": {"props": {"formItem": {"name": "x"}}}}

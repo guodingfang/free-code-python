@@ -26,4 +26,6 @@ class AgentRun(BaseModel):
     steps: list[AgentStep] = Field(default_factory=list)
     result: dict[str, Any] | None = None
     answer: str | None = None
+    approval_required: bool = False
+    saved_page_id: str | None = None
     error: str | None = None

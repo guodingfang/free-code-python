@@ -32,6 +32,21 @@ class JavaToolClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    async def create_page(
+        self, name: str, description: str | None, authorization: str
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": name}
+        if description:
+            payload["description"] = description
+        data = await self._post("/api/pages/create", payload, authorization)
+        return data if isinstance(data, dict) else {"id": data}
+
+    async def update_page(
+        self, page_id: str, schema: dict[str, Any], authorization: str
+    ) -> dict[str, Any]:
+        payload = {"id": page_id, "schema": schema}
+        data = await self._post("/api/pages/update", payload, authorization)
+        return data if isinstance(data, dict) else {"id": page_id}
     async def search_knowledge(
         self, query: str, authorization: str, page: int = 1, page_size: int = 12
     ) -> dict[str, Any]:

@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sse_starlette.sse import EventSourceResponse
 
+from app.agent.approve import AgentApproveRequest
 from app.agent.models import AgentRun, AgentRunRequest
 from app.agent.service import AgentService
 from app.clients.java import JavaToolClient
@@ -57,6 +58,26 @@ async def get_run(run_id: str) -> AgentRun:
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
     return run
+
+
+@router.post("/runs/{run_id}/approve", response_model=AgentRun)
+async def approve_run(
+    run_id: str,
+    request: AgentApproveRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    client: JavaToolClient = Depends(_client),  # noqa: B008
+) -> AgentRun:
+    if not authorization:
+        await client.aclose()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+    try:
+        return await AgentService(client).approve(run_id, request, authorization)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    finally:
+        await client.aclose()
 
 
 @router.post("/stream")
