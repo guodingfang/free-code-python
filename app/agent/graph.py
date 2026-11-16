@@ -143,7 +143,18 @@ class AgentGraph:
         observations = state.get("observations", [])
         tools = {item.get("tool") for item in observations}
         wants_generate = any(
-            word in goal for word in ("生成页面", "生成草稿", "出页面", "直接生成")
+            word in goal
+            for word in (
+                "生成页面",
+                "生成草稿",
+                "出页面",
+                "直接生成",
+                "开发",
+                "实现",
+                "搭建",
+                "填充",
+                "补全",
+            )
         ) or ("生成" in goal and "页面" in goal)
         if "plan_page" in tools and "confirm_plan" not in tools and wants_generate:
             return "confirm_plan"
@@ -160,7 +171,7 @@ class AgentGraph:
         ):
             return "search_knowledge"
         if any(
-            word in goal for word in ("规划", "生成", "设计", "做一个", "搭建", "页面方案")
+            word in goal for word in ("规划", "生成", "设计", "做一个", "搭建", "开发", "实现", "填充", "补全", "页面方案")
         ) and "plan_page" not in tools:
             return "plan_page"
         if any(word in goal for word in ("有哪些组件", "组件列表", "可用组件")):

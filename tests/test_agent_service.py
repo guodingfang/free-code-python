@@ -323,3 +323,23 @@ async def test_generate_receives_current_page_schema() -> None:
     )
 
     assert FakeJavaClient.last_page_schema == schema
+
+@pytest.mark.asyncio
+async def test_develop_goal_triggers_plan_and_generate() -> None:
+    class EmptyPageFake(FakeJavaClient):
+        async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
+            return {"pageId": page_id, "elements": [], "elementsMap": {}, "apis": {}, "variables": []}
+
+    service = AgentService(EmptyPageFake(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="营收总览开发", pageId="page-1"), "Bearer user-token"
+    )
+
+    assert [step.tool for step in run.steps] == [
+        "get_page",
+        "plan_page",
+        "confirm_plan",
+        "generate_page",
+    ]
+    assert run.result is not None
+    assert "schema" in run.result
