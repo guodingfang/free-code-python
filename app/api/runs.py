@@ -220,10 +220,12 @@ async def stream_run(
             if last.status == "succeeded":
                 yield {"event": "run.completed", "data": _sse_data(ok(last.model_dump()))}
             else:
+                failed = last.model_dump()
+                failed["runId"] = last.id
                 yield {
                     "event": "run.failed",
                     "data": _sse_data(
-                        fail_data(1200, last.error or "Agent 执行失败", last.model_dump())
+                        fail_data(1200, last.error or "Agent 执行失败", failed)
                     ),
                 }
         finally:
