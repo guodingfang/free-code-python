@@ -41,6 +41,13 @@ class JavaToolClient:
         data = await self._post("/api/pages/create", payload, authorization)
         return data if isinstance(data, dict) else {"id": data}
 
+    async def publish_page(
+        self, page_id: str, env: str, authorization: str
+    ) -> dict[str, Any]:
+        data = await self._post(
+            "/api/pages/publish", {"id": page_id, "env": env}, authorization
+        )
+        return data if isinstance(data, dict) else {"id": page_id}
     async def update_page(
         self, page_id: str, schema: dict[str, Any], authorization: str
     ) -> dict[str, Any]:

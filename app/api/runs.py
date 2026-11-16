@@ -7,6 +7,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.agent.approve import AgentApproveRequest
 from app.agent.models import AgentRun, AgentRunRequest
+from app.agent.publish import AgentPublishRequest
 from app.agent.service import AgentService
 from app.clients.java import JavaToolClient
 from app.clients.llm import LlmClient
@@ -72,6 +73,26 @@ async def approve_run(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
     try:
         return await AgentService(client).approve(run_id, request, authorization)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    finally:
+        await client.aclose()
+
+
+@router.post("/runs/{run_id}/publish", response_model=AgentRun)
+async def publish_run(
+    run_id: str,
+    request: AgentPublishRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    client: JavaToolClient = Depends(_client),  # noqa: B008
+) -> AgentRun:
+    if not authorization:
+        await client.aclose()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+    try:
+        return await AgentService(client).publish(run_id, request, authorization)
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ValueError as exc:

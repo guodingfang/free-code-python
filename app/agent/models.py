@@ -28,4 +28,5 @@ class AgentRun(BaseModel):
     answer: str | None = None
     approval_required: bool = False
     saved_page_id: str | None = None
+    published: bool = False
     error: str | None = None

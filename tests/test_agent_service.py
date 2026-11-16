@@ -54,6 +54,14 @@ class FakeJavaClient:
         assert authorization == "Bearer user-token"
         return {"total": 1, "list": [{"code": "REV_TOTAL_FEE", "name": "持仓总电费", "unit": "元"}]}
 
+    async def publish_page(
+        self, page_id: str, env: str, authorization: str
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert page_id == "page-1"
+        assert env == "prod"
+        return {"id": page_id}
+
     async def create_page(
         self, name: str, description: str | None, authorization: str
     ) -> dict[str, Any]:
@@ -238,3 +246,23 @@ async def test_approve_normalizes_dotted_schema_keys() -> None:
 
     normalized = normalize_dotted_keys({"config": {"props": {"formItem.name": "x"}}})
     assert normalized == {"config": {"props": {"formItem": {"name": "x"}}}}
+
+@pytest.mark.asyncio
+async def test_publish_requires_saved_page() -> None:
+    from app.agent.publish import AgentPublishRequest
+
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
+    )
+    run = await service.run(
+        AgentRunRequest(goal="规划并生成页面"), "Bearer user-token"
+    )
+    approved = await service.approve(
+        run.id, AgentApproveRequest(name="营收草稿"), "Bearer user-token"
+    )
+    published = await service.publish(
+        approved.id, AgentPublishRequest(env="prod"), "Bearer user-token"
+    )
+
+    assert published.published is True

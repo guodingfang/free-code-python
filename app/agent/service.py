@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from app.agent.approve import AgentApproveRequest
 from app.agent.graph import AgentGraph
 from app.agent.models import AgentRun, AgentRunRequest, AgentStep
+from app.agent.publish import AgentPublishRequest
 from app.agent.schema import normalize_dotted_keys
 from app.agent.store import run_store
 from app.clients.java import JavaToolClient
@@ -78,6 +79,19 @@ class AgentService:
             await self._client.update_page(page_id, schema, authorization)
         run.saved_page_id = page_id
         run.approval_required = False
+        await run_store.save(run)
+        return run
+
+    async def publish(
+        self, run_id: str, request: AgentPublishRequest, authorization: str
+    ) -> AgentRun:
+        run = await run_store.get(run_id)
+        if run is None:
+            raise LookupError("run not found")
+        if not run.saved_page_id:
+            raise ValueError("该 Run 还没有保存页面草稿")
+        await self._client.publish_page(run.saved_page_id, request.env, authorization)
+        run.published = True
         await run_store.save(run)
         return run
 
