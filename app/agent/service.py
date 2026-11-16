@@ -89,9 +89,7 @@ class AgentService:
                 for key in ("pageId", "pageName", "version", "elementCount")
                 if key in result
             }
-        result["kind"] = kind
-        result["summary"] = summary
-        result["artifacts"] = artifacts
+        result["agent"] = {"kind": kind, "summary": summary, "artifacts": artifacts}
         return result
 
     async def run(

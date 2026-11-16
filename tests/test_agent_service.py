@@ -372,8 +372,8 @@ async def test_conversation_keeps_history_and_follow_up() -> None:
         user_id="u-conv",
     )
     assert first.result is not None
-    assert first.result["kind"] == "page_draft"
-    assert first.result["artifacts"]["schema"]
+    assert first.result["agent"]["kind"] == "page_draft"
+    assert first.result["agent"]["artifacts"]["schema"]
 
     second = await service.run(
         AgentRunRequest(goal="再大一点", conversationId=conversation.id),
