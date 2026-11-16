@@ -266,3 +266,15 @@ async def test_publish_requires_saved_page() -> None:
     )
 
     assert published.published is True
+
+@pytest.mark.asyncio
+async def test_run_registry_cancel() -> None:
+    import asyncio
+
+    from app.agent.registry import RunRegistry
+
+    registry = RunRegistry()
+    task = asyncio.create_task(asyncio.sleep(10))
+    registry.register("r1", task)
+    assert registry.cancel("r1") is task
+    task.cancel()

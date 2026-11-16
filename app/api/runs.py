@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from typing import Annotated
@@ -8,6 +9,7 @@ from sse_starlette.sse import EventSourceResponse
 from app.agent.approve import AgentApproveRequest
 from app.agent.models import AgentRun, AgentRunRequest
 from app.agent.publish import AgentPublishRequest
+from app.agent.registry import run_registry
 from app.agent.service import AgentService
 from app.clients.java import JavaToolClient
 from app.clients.llm import LlmClient
@@ -99,6 +101,31 @@ async def publish_run(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     finally:
         await client.aclose()
+
+
+@router.post("/runs/{run_id}/cancel", response_model=AgentRun)
+async def cancel_run(
+    run_id: str,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> AgentRun:
+    if not authorization:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少 Authorization")
+    run = await AgentService.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
+    task = run_registry.cancel(run_id)
+    if task is None:
+        if run.status == "cancelled":
+            return run
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="没有可取消的运行中任务",
+        )
+    try:
+        await asyncio.wait_for(task, timeout=2)
+    except (TimeoutError, asyncio.CancelledError):
+        pass
+    return await AgentService.get(run_id) or run
 
 
 @router.post("/stream")

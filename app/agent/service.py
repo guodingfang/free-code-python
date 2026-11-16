@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 
@@ -27,10 +28,10 @@ class AgentService:
         return final
 
     async def stream(
-        self, request: AgentRunRequest, authorization: str
+        self, request: AgentRunRequest, authorization: str, run_id: str | None = None
     ) -> AsyncIterator[AgentRun]:
         run = AgentRun(
-            id=str(uuid.uuid4()),
+            id=run_id or str(uuid.uuid4()),
             goal=request.goal,
             page_id=request.page_id,
             status="running",
@@ -52,6 +53,10 @@ class AgentService:
                     run.status = "succeeded"
                 await run_store.save(run)
                 yield run.model_copy(deep=True)
+        except asyncio.CancelledError:
+            run.status = "cancelled"
+            await run_store.save(run)
+            raise
         except Exception as exc:  # noqa: BLE001 - run should persist failure
             run.status = "failed"
             run.error = str(exc)
