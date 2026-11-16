@@ -4,6 +4,7 @@ from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.diff import build_schema_diff
 from app.agent.schema import normalize_dotted_keys
 from app.clients.java import JavaToolClient, JavaToolError
 from app.clients.llm import LlmClient
@@ -40,6 +41,7 @@ class AgentGraph:
         "plan_page",
         "confirm_plan",
         "generate_page",
+        "modify_page",
     }
 
     def __init__(
@@ -88,6 +90,7 @@ class AgentGraph:
         authorization: str,
         history: str = "",
         base_schema: dict[str, Any] | None = None,
+        mode: str = "auto",
     ) -> AsyncIterator[AgentState]:
         async for state in self._graph.astream(
             {
@@ -96,6 +99,7 @@ class AgentGraph:
                 "authorization": authorization,
                 "history": history,
                 "base_schema": base_schema,
+                "mode": mode,
                 "steps": [],
                 "observations": [],
                 "result": None,
@@ -126,7 +130,7 @@ class AgentGraph:
         iteration = state.get("iteration", 0)
         if iteration >= state.get("max_iterations", self._max_iterations):
             return {"action": "final", "final_answer": self._final_answer(state)}
-        if state.get("page_id") and iteration == 0:
+        if state.get("page_id") and iteration == 0 and not state.get("base_schema"):
             return {"action": "get_page"}
         rule_action = self._rule_action(state)
         if rule_action == "final":
@@ -161,21 +165,38 @@ class AgentGraph:
         observations = state.get("observations", [])
         tools = {item.get("tool") for item in observations}
         base_schema = state.get("base_schema")
-        follow_up = bool(base_schema) and any(
-            word in goal
-            for word in (
-                "再",
-                "继续",
-                "修改",
-                "调整",
-                "改",
-                "增加",
-                "删除",
-                "优化",
-                "大一点",
-                "小一点",
+        mode = state.get("mode", "auto")
+        create_intent = any(
+            word in goal for word in ("新建", "创建", "从零", "重新生成", "整页")
+        )
+        modify_intent = mode == "modify" or (
+            mode == "auto"
+            and bool(base_schema)
+            and not create_intent
+            and any(
+                word in goal
+                for word in (
+                    "改",
+                    "修改",
+                    "调整",
+                    "增加",
+                    "删除",
+                    "替换",
+                    "优化",
+                    "再",
+                    "大一点",
+                    "小一点",
+                    "标题",
+                    "按钮",
+                    "颜色",
+                    "样式",
+                )
             )
         )
+        if modify_intent:
+            if "modify_page" not in tools:
+                return "modify_page"
+            return "final"
         wants_generate = any(
             word in goal
             for word in (
@@ -190,14 +211,6 @@ class AgentGraph:
                 "补全",
             )
         ) or "生成" in goal
-        if follow_up:
-            if "generate_page" in tools:
-                return "final"
-            if "plan_page" not in tools:
-                return "plan_page"
-            if "confirm_plan" not in tools:
-                return "confirm_plan"
-            return "generate_page"
         if "plan_page" in tools and "confirm_plan" not in tools and wants_generate:
             return "confirm_plan"
         if "confirm_plan" in tools and "generate_page" not in tools and wants_generate:
@@ -298,6 +311,21 @@ class AgentGraph:
                     page_schema=self._latest_page_schema(state),
                 ),
                 summarize=self._summarize_generate,
+            )
+        if action == "modify_page":
+            base = state.get("base_schema") or self._latest_page_schema(state)
+            if not isinstance(base, dict):
+                return {"error": "modify_page 缺少当前页面 Schema", "iteration": state.get("iteration", 0) + 1}
+            return await self._call(
+                state,
+                tool="modify_page",
+                call=lambda: self._client.modify_page(
+                    state["goal"],
+                    base,
+                    state["authorization"],
+                    page_id=state.get("page_id"),
+                ),
+                summarize=lambda data: self._summarize_modify(data, base),
             )
         return await self._call(
             state,
@@ -475,6 +503,14 @@ class AgentGraph:
             "warningCount": len(validation.get("warnings") or []) if isinstance(validation, dict) else 0,
             "schema": schema,
         }
+
+    @staticmethod
+    def _summarize_modify(
+        data: dict[str, Any], before: dict[str, Any]
+    ) -> dict[str, Any]:
+        summary = AgentGraph._summarize_generate(data)
+        summary["diff"] = build_schema_diff(before, summary.get("schema"))
+        return summary
 
     @staticmethod
     def _summarize_metrics(data: dict[str, Any]) -> dict[str, Any]:

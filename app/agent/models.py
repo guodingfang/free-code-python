@@ -8,6 +8,9 @@ class AgentRunRequest(BaseModel):
 
     goal: str = Field(min_length=1, max_length=4000)
     page_id: str | None = Field(default=None, alias="pageId")
+    page_schema: dict[str, Any] | None = Field(default=None, alias="pageSchema")
+    base_version: int | None = Field(default=None, alias="baseVersion")
+    mode: str = "auto"
     conversation_id: str | None = Field(default=None, alias="conversationId")
 
 
@@ -31,6 +34,7 @@ class AgentRun(BaseModel):
     conversation_id: str | None = None
     goal: str
     page_id: str | None = None
+    base_version: int | None = None
     status: str
     steps: list[AgentStep] = Field(default_factory=list)
     result: dict[str, Any] | None = None

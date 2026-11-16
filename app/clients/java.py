@@ -134,6 +134,50 @@ class JavaToolClient:
                     data_lines = []
             raise JavaToolError(1200, "page/generate 未返回 done 事件")
 
+    async def modify_page(
+        self,
+        goal: str,
+        page_schema: dict[str, Any],
+        authorization: str,
+        page_id: str | None = None,
+        timeout_seconds: float = 240.0,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "scene": "page_modify",
+            "message": goal,
+            "context": {"pageSchema": page_schema},
+        }
+        if page_id:
+            payload["pageId"] = page_id
+        headers = {"Authorization": authorization, "Content-Type": "application/json"}
+        async with self._client.stream(
+            "POST",
+            "/api/ai/chat/stream",
+            json=payload,
+            headers=headers,
+            timeout=httpx.Timeout(timeout_seconds),
+        ) as response:
+            if response.status_code != 200:
+                body = (await response.aread()).decode("utf-8", errors="replace")
+                raise JavaToolError(5000, f"page/modify HTTP {response.status_code}: {body[:200]}")
+            event = ""
+            data_lines: list[str] = []
+            async for line in response.aiter_lines():
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif not line.strip() and event:
+                    data = self._sse_data(data_lines)
+                    if event == "error":
+                        raise JavaToolError(1200, str(data.get("message", "页面修改失败")))
+                    if event == "done":
+                        result = data.get("result")
+                        return result if isinstance(result, dict) else {"result": result}
+                    event = ""
+                    data_lines = []
+            raise JavaToolError(1200, "page/modify 未返回 done 事件")
+
     @staticmethod
     def _sse_data(lines: list[str]) -> dict[str, Any]:
         try:

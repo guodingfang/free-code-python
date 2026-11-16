@@ -39,7 +39,19 @@ class AgentService:
         artifacts: dict[str, Any] = {}
         kind = "noop"
         summary: dict[str, Any] = {}
-        if "generate_page" in tools:
+        if "modify_page" in tools:
+            kind = "page_modify"
+            schema = result.get("schema")
+            if isinstance(schema, dict):
+                artifacts["schema"] = schema
+            if isinstance(result.get("diff"), dict):
+                artifacts["diff"] = result["diff"]
+            summary = {
+                key: result.get(key)
+                for key in ("validated", "elementCount", "errorCount", "warningCount")
+                if key in result
+            }
+        elif "generate_page" in tools:
             kind = "page_draft"
             schema = result.get("schema")
             if isinstance(schema, dict):
@@ -111,7 +123,9 @@ class AgentService:
     ) -> AsyncIterator[AgentRun]:
         conversation: AgentConversation | None = None
         history = ""
-        base_schema: dict[str, Any] | None = None
+        base_schema: dict[str, Any] | None = (
+            normalize_dotted_keys(request.page_schema) if request.page_schema else None
+        )
         page_id = request.page_id
 
         if request.conversation_id:
@@ -131,6 +145,8 @@ class AgentService:
                         candidate = previous.result.get("schema")
                         if isinstance(candidate, dict):
                             base_schema = normalize_dotted_keys(candidate)
+                    if base_schema is None and request.page_schema:
+                        base_schema = normalize_dotted_keys(request.page_schema)
 
         run = AgentRun(
             id=run_id or str(uuid.uuid4()),
@@ -138,6 +154,7 @@ class AgentService:
             conversation_id=conversation.id if conversation else None,
             goal=request.goal,
             page_id=page_id,
+            base_version=request.base_version,
             status="running",
             created_at=datetime.now(UTC).isoformat(),
         )
@@ -154,6 +171,7 @@ class AgentService:
                 authorization,
                 history=history,
                 base_schema=base_schema,
+                mode=request.mode,
             ):
                 run.steps = [AgentStep(**step) for step in state.get("steps", [])]
                 run.result = self._build_result(state)
@@ -224,6 +242,11 @@ class AgentService:
         schema = normalize_dotted_keys(run.result["schema"])
         page_id = request.page_id or run.page_id
         if page_id:
+            if run.base_version is not None:
+                current = await self._client.get_page(page_id, authorization)
+                current_version = current.get("version")
+                if current_version is not None and int(current_version) != run.base_version:
+                    raise ValueError("页面已被修改，请刷新后重试")
             await self._client.update_page(page_id, schema, authorization)
         else:
             name = request.name or run.goal[:80] or "Agent 页面草稿"

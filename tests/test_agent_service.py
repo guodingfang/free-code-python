@@ -78,6 +78,25 @@ class FakeJavaClient:
         assert schema
         return {"id": page_id}
 
+    async def modify_page(
+        self,
+        goal: str,
+        page_schema: dict[str, Any],
+        authorization: str,
+        page_id: str | None = None,
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert page_schema
+        changed = dict(page_schema)
+        changed["pageName"] = "已修改"
+        return {
+            "schema": changed,
+            "validated": True,
+            "validation": {"errors": [], "warnings": []},
+            "repairRounds": 0,
+            "truncated": False,
+        }
+
     async def confirm_plan(
         self, plan_id: str, plan: dict[str, Any], authorization: str
     ) -> dict[str, Any]:
@@ -386,3 +405,56 @@ async def test_conversation_keeps_history_and_follow_up() -> None:
 
     detail = await AgentService.get_conversation(conversation.id, "u-conv")
     assert len(detail.messages) >= 4
+
+@pytest.mark.asyncio
+async def test_simple_modify_uses_fast_path_and_diff() -> None:
+    schema = {
+        "pageId": "page-1",
+        "pageName": "旧页面",
+        "elements": [{"id": "title", "type": "Title"}],
+        "elementsMap": {"title": {"id": "title", "type": "Title", "name": "标题"}},
+        "apis": {},
+        "variables": [],
+    }
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(
+            goal="把标题改大一点",
+            pageId="page-1",
+            pageSchema=schema,
+            baseVersion=14,
+        ),
+        "Bearer user-token",
+    )
+
+    assert [step.tool for step in run.steps] == ["modify_page"]
+    assert run.result is not None
+    assert run.result["agent"]["kind"] == "page_modify"
+    assert run.result["agent"]["artifacts"]["schema"]["pageName"] == "已修改"
+    assert "diff" in run.result["agent"]["artifacts"]
+
+@pytest.mark.asyncio
+async def test_approve_rejects_stale_base_version() -> None:
+    schema = {
+        "pageId": "page-1",
+        "pageName": "旧页面",
+        "elements": [{"id": "title", "type": "Title"}],
+        "elementsMap": {"title": {"id": "title", "type": "Title"}},
+        "apis": {},
+        "variables": [],
+    }
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(
+            goal="把标题改大一点",
+            pageId="page-1",
+            pageSchema=schema,
+            baseVersion=13,
+        ),
+        "Bearer user-token",
+    )
+
+    with pytest.raises(ValueError, match="页面已被修改"):
+        await service.approve(
+            run.id, AgentApproveRequest(name="草稿"), "Bearer user-token"
+        )
