@@ -1,6 +1,5 @@
-import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
@@ -72,6 +71,25 @@ class AgentGraph:
             ),
         )
 
+    async def stream(
+        self, goal: str, page_id: str | None, authorization: str
+    ) -> AsyncIterator[AgentState]:
+        async for state in self._graph.astream(
+            {
+                "goal": goal,
+                "page_id": page_id,
+                "authorization": authorization,
+                "steps": [],
+                "observations": [],
+                "result": None,
+                "iteration": 0,
+                "max_iterations": self._max_iterations,
+                "final_answer": None,
+                "error": None,
+            },
+            stream_mode="values",
+        ):
+            yield cast(AgentState, state)
     def _build(self) -> Any:
         graph = StateGraph(AgentState)
         graph.add_node("reason", self._reason)
@@ -298,8 +316,14 @@ class AgentGraph:
     def _final_answer(state: AgentState) -> str:
         if state.get("final_answer"):
             return str(state["final_answer"])
-        if state.get("result"):
-            return json.dumps(state["result"], ensure_ascii=False)
+        result = state.get("result")
+        if isinstance(result, dict):
+            if result.get("planId"):
+                return f"已完成规划，planId={result['planId']}"
+            if result.get("schema") is not None:
+                return f"已生成页面草稿，校验={result.get('validated')}"
+            if result.get("citations"):
+                return f"检索完成，返回 {len(result['citations'])} 条引用"
         return "已完成"
 
     @staticmethod
