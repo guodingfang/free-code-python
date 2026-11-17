@@ -18,6 +18,7 @@ class AgentState(TypedDict, total=False):
     base_schema: dict[str, Any] | None
     mode: str
     action: str
+    wants_page: bool
     steps: list[dict[str, Any]]
     result: dict[str, Any] | None
     observations: list[dict[str, Any]]
@@ -92,11 +93,22 @@ class AgentGraph:
     With LLM disabled it degrades to one tool call followed by final.
     """
 
+    # Every tool is parameterised by the same goal, so a second call cannot return
+    # anything new — it only costs tokens and time. Seen tools are never repeated.
     TOOLS: ClassVar[set[str]] = {
         "get_page",
         "search_knowledge",
         "list_components",
         "list_metrics",
+        "plan_page",
+        "confirm_plan",
+        "generate_page",
+        "modify_page",
+    }
+
+    # Side-effecting actions: repeating them costs tokens and time but cannot add
+    # information, so they run at most once per run.
+    ONE_SHOT: ClassVar[set[str]] = {
         "plan_page",
         "confirm_plan",
         "generate_page",
@@ -156,6 +168,15 @@ class AgentGraph:
         return graph.compile()
 
     async def _reason(self, state: AgentState) -> AgentState:
+        """Pick the next action.
+
+        Order matters: deterministic guards first, then the caller explicit
+        `mode`, then the LLM.
+
+        Keyword tables were removed on purpose: they can only enumerate wording
+        (例如“帮我做一个页面”不在任何词表里), never generalise, and the separate
+        tables silently disagreed with each other.
+        """
         if state.get("error"):
             return {"action": "final", "final_answer": self._final_answer(state)}
         iteration = state.get("iteration", 0)
@@ -163,125 +184,115 @@ class AgentGraph:
             return {"action": "final", "final_answer": self._final_answer(state)}
         if state.get("page_id") and iteration == 0 and not state.get("base_schema"):
             return {"action": "get_page"}
-        rule_action = self._rule_action(state)
-        if rule_action == "final":
+
+        forced = self._forced_action(state)
+        if forced == "final":
             return {"action": "final", "final_answer": self._final_answer(state)}
-        if rule_action:
-            return {"action": rule_action}
+        if forced:
+            return {"action": forced}
+
+        # Once the model has decided the user wants a page, finish the chain
+        # deterministically instead of asking again (a second call could waver
+        # and strand the run at "planned but not generated").
+        page_follow_up = self._page_continuation(state)
+        if page_follow_up == "final":
+            return {"action": "final", "final_answer": self._final_answer(state)}
+        if page_follow_up:
+            return {"action": page_follow_up}
+
         if self._llm is not None and self._llm.enabled:
             decision = await self._llm.next_action(
                 state["goal"], state.get("observations", []), state.get("history", "")
             )
             if decision:
-                action = decision.get("action")
+                action = str(decision.get("action") or "")
                 if action == "final":
                     return {
                         "action": "final",
                         "final_answer": decision.get("answer") or self._final_answer(state),
                     }
-                if action in self.TOOLS:
-                    return {"action": action}
-        # Deterministic fallback: one search, then final.
+                planned = self._advance_phase(state, action)
+                if planned:
+                    update: AgentState = {"action": planned}
+                    if action == "generate_page":
+                        update["wants_page"] = True
+                    return update
+
+        return self._fallback_action(state)
+
+    def _page_continuation(self, state: AgentState) -> str | None:
+        """Drive plan → confirm → generate once ``wants_page`` is set."""
+        if not state.get("wants_page"):
+            return None
+        tools = {item.get("tool") for item in state.get("observations", [])}
+        if "generate_page" in tools:
+            return "final"
+        if "plan_page" not in tools:
+            return "plan_page"
+        if "confirm_plan" not in tools:
+            return "confirm_plan"
+        return "generate_page"
+
+    def _forced_action(self, state: AgentState) -> str | None:
+        """Only explicit caller intent is forced; nothing is inferred from wording."""
+        tools = {item.get("tool") for item in state.get("observations", [])}
+        has_schema = bool(state.get("base_schema"))
+        mode = state.get("mode", "auto")
+
+        if mode == "modify":
+            return "final" if "modify_page" in tools else "modify_page"
+
+        if mode == "diagnose":
+            if not has_schema and "get_page" not in tools and state.get("page_id"):
+                return "get_page"
+            return "final"
+
+        if mode == "create":
+            if "plan_page" not in tools:
+                return "plan_page"
+            if "generate_page" in tools:
+                return "final"
+            if "confirm_plan" not in tools:
+                return "confirm_plan"
+            return "generate_page"
+
+        return None
+
+    @staticmethod
+    def _advance_phase(state: AgentState, action: str) -> str | None:
+        """Keep the plan → confirm → generate chain legal.
+
+        The LLM may ask for a page before the plan is confirmed; free-ai rejects
+        that, so we insert ``confirm_plan`` instead of failing the run. Actions
+        that already ran are never repeated — an indecisive model used to call
+        list_metrics four times in a row until the iteration cap.
+        """
+        tools = {item.get("tool") for item in state.get("observations", [])}
+        if action in tools:
+            return None
+        if action == "generate_page":
+            if "plan_page" in tools and "confirm_plan" not in tools:
+                return "confirm_plan"
+            if "plan_page" not in tools:
+                return None
+            return "generate_page"
+        if action == "confirm_plan":
+            return "confirm_plan" if "plan_page" in tools else None
+        if action == "modify_page":
+            return "modify_page" if state.get("base_schema") or state.get("page_id") else None
+        if action in AgentGraph.TOOLS:
+            return action
+        return None
+
+    def _fallback_action(self, state: AgentState) -> AgentState:
+        """Degraded path when the LLM is not configured.
+
+        Without a model we cannot infer intent, so we only do one safe read and
+        stop — never generate a page from a guess.
+        """
         if not state.get("steps"):
             return {"action": "search_knowledge"}
         return {"action": "final", "final_answer": self._final_answer(state)}
-
-    def _rule_action(self, state: AgentState) -> str | None:
-        """Deterministic routing for high-confidence intents.
-
-        The LLM handles ambiguous goals; common page-generation phrases must not
-        fall through to list_components/list_metrics.
-        """
-        goal = state.get("goal", "")
-        observations = state.get("observations", [])
-        tools = {item.get("tool") for item in observations}
-        base_schema = state.get("base_schema")
-        mode = state.get("mode", "auto")
-        create_intent = any(
-            word in goal for word in ("新建", "创建", "从零", "重新生成", "整页")
-        )
-        modify_intent = mode == "modify" or (
-            mode == "auto"
-            and bool(base_schema)
-            and not create_intent
-            and any(
-                word in goal
-                for word in (
-                    "改",
-                    "修改",
-                    "调整",
-                    "增加",
-                    "删除",
-                    "替换",
-                    "优化",
-                    "再",
-                    "大一点",
-                    "小一点",
-                    "标题",
-                    "按钮",
-                    "颜色",
-                    "样式",
-                )
-            )
-        )
-        if modify_intent:
-            if "modify_page" not in tools:
-                return "modify_page"
-            return "final"
-        wants_generate = create_intent or any(
-            word in goal
-            for word in (
-                "生成页面",
-                "生成草稿",
-                "出页面",
-                "直接生成",
-                "开发",
-                "实现",
-                "搭建",
-                "填充",
-                "补全",
-            )
-        ) or "生成" in goal
-        if "plan_page" in tools and "confirm_plan" not in tools and wants_generate:
-            return "confirm_plan"
-        if "confirm_plan" in tools and "generate_page" not in tools and wants_generate:
-            return "generate_page"
-        if "generate_page" in tools:
-            return "final"
-        if "plan_page" in tools and not any(
-            word in goal for word in ("修改", "重新规划", "补充", "调整", "重做")
-        ):
-            return "final"
-        if not observations and any(
-            word in goal for word in ("先检索", "先查", "先看", "先分析")
-        ):
-            return "search_knowledge"
-        if (
-            any(
-                word in goal
-                for word in (
-                    "规划",
-                    "生成",
-                    "设计",
-                    "做一个",
-                    "搭建",
-                    "开发",
-                    "实现",
-                    "填充",
-                    "补全",
-                    "页面方案",
-                    "新建",
-                    "创建",
-                )
-            )
-            and "plan_page" not in tools
-        ):
-            return "plan_page"
-        if any(word in goal for word in ("有哪些组件", "组件列表", "可用组件")):
-            return "list_components"
-        if any(word in goal for word in ("指标定义", "指标口径", "有哪些指标", "指标列表")):
-            return "list_metrics"
-        return None
 
     @staticmethod
     def _should_continue(state: AgentState) -> str:

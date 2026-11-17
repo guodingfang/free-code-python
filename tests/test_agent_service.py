@@ -1,4 +1,4 @@
-from typing import Any
+﻿from typing import Any
 
 import pytest
 
@@ -237,10 +237,10 @@ async def test_react_loop_can_run_multiple_tools() -> None:
 async def test_plan_then_generate_returns_draft() -> None:
     service = AgentService(
         FakeJavaClient(),  # type: ignore[arg-type]
-        SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
+        SequenceLlm(["plan_page", "generate_page"]),  # type: ignore[arg-type]
     )
     run = await service.run(
-        AgentRunRequest(goal="规划并生成页面"), "Bearer user-token"
+        AgentRunRequest(goal="做一个页面"), "Bearer user-token"
     )
 
     assert run.status == "succeeded"
@@ -256,7 +256,7 @@ async def test_approve_saves_generated_draft() -> None:
         SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
     )
     run = await service.run(
-        AgentRunRequest(goal="规划并生成页面"), "Bearer user-token"
+        AgentRunRequest(goal="规划并生成页面", mode="create"), "Bearer user-token"
     )
     approved = await service.approve(
         run.id, AgentApproveRequest(name="营收草稿"), "Bearer user-token"
@@ -281,7 +281,7 @@ async def test_publish_requires_saved_page() -> None:
         SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
     )
     run = await service.run(
-        AgentRunRequest(goal="规划并生成页面"), "Bearer user-token"
+        AgentRunRequest(goal="规划并生成页面", mode="create"), "Bearer user-token"
     )
     approved = await service.approve(
         run.id, AgentApproveRequest(name="营收草稿"), "Bearer user-token"
@@ -338,20 +338,27 @@ async def test_generate_receives_current_page_schema() -> None:
 
     service = AgentService(PageFake(), SequenceLlm(["plan_page"]))  # type: ignore[arg-type]
     await service.run(
-        AgentRunRequest(goal="规划并生成页面", pageId="page-1"), "Bearer user-token"
+        AgentRunRequest(goal="规划并生成页面", pageId="page-1", mode="create"), "Bearer user-token"
     )
 
     assert FakeJavaClient.last_page_schema == schema
 
 @pytest.mark.asyncio
-async def test_develop_goal_triggers_plan_and_generate() -> None:
+async def test_create_mode_forces_chain_without_any_keyword() -> None:
+    """Explicit mode replaces the old keyword tables.
+
+    The goal here contains no generation wording at all; only ``mode`` says what
+    the caller wants, which is what the frontend actually knows.
+    """
+
     class EmptyPageFake(FakeJavaClient):
         async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
             return {"pageId": page_id, "elements": [], "elementsMap": {}, "apis": {}, "variables": []}
 
-    service = AgentService(EmptyPageFake(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    service = AgentService(EmptyPageFake())  # type: ignore[arg-type]
     run = await service.run(
-        AgentRunRequest(goal="营收总览开发", pageId="page-1"), "Bearer user-token"
+        AgentRunRequest(goal="营收总览", pageId="page-1", mode="create"),
+        "Bearer user-token",
     )
 
     assert [step.tool for step in run.steps] == [
@@ -364,18 +371,53 @@ async def test_develop_goal_triggers_plan_and_generate() -> None:
     assert "schema" in run.result
 
 @pytest.mark.asyncio
-async def test_generate_word_alone_triggers_page_generation() -> None:
-    service = AgentService(FakeJavaClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+async def test_llm_page_intent_completes_chain_in_auto_mode() -> None:
+    """When the model decides a page is wanted, the chain finishes without it.
+
+    The model only has to say ``generate_page`` once; the remaining steps are
+    driven deterministically so a later wavering decision cannot strand the run.
+    """
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        SequenceLlm(["plan_page", "generate_page"]),  # type: ignore[arg-type]
+    )
     run = await service.run(
-        AgentRunRequest(goal="营收总览生成", pageId="page-1"), "Bearer user-token"
+        AgentRunRequest(goal="营收总览看板"), "Bearer user-token"
     )
 
     assert [step.tool for step in run.steps] == [
-        "get_page",
         "plan_page",
         "confirm_plan",
         "generate_page",
     ]
+
+@pytest.mark.asyncio
+async def test_plan_only_when_model_does_not_ask_for_page() -> None:
+    """Planning alone is a legitimate result; we must not invent a page."""
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        FakeLlm("plan_page"),  # type: ignore[arg-type]
+    )
+    run = await service.run(
+        AgentRunRequest(goal="营收总览大概怎么做", pageId="page-1"), "Bearer user-token"
+    )
+
+    assert [step.tool for step in run.steps] == ["get_page", "plan_page"]
+    assert run.result is not None
+    assert "schema" not in run.result
+
+@pytest.mark.asyncio
+async def test_repeated_read_tool_is_not_called_twice() -> None:
+    """A model that keeps asking for the same read tool must not loop to the cap."""
+    service = AgentService(
+        FakeJavaClient(),  # type: ignore[arg-type]
+        SequenceLlm(["list_metrics", "list_metrics", "list_metrics"]),  # type: ignore[arg-type]
+    )
+    run = await service.run(
+        AgentRunRequest(goal="有哪些指标"), "Bearer user-token"
+    )
+
+    assert [step.tool for step in run.steps] == ["list_metrics"]
 
 @pytest.mark.asyncio
 async def test_conversation_keeps_history_and_follow_up() -> None:
@@ -386,6 +428,7 @@ async def test_conversation_keeps_history_and_follow_up() -> None:
             goal="营收总览生成",
             pageId="page-1",
             conversationId=conversation.id,
+            mode="create",
         ),
         "Bearer user-token",
         user_id="u-conv",
@@ -395,7 +438,7 @@ async def test_conversation_keeps_history_and_follow_up() -> None:
     assert first.result["agent"]["artifacts"]["schema"]
 
     second = await service.run(
-        AgentRunRequest(goal="再大一点", conversationId=conversation.id),
+        AgentRunRequest(goal="再大一点", conversationId=conversation.id, mode="create"),
         "Bearer user-token",
         user_id="u-conv",
     )
@@ -423,6 +466,7 @@ async def test_simple_modify_uses_fast_path_and_diff() -> None:
             pageId="page-1",
             pageSchema=schema,
             baseVersion=14,
+            mode="modify",
         ),
         "Bearer user-token",
     )
@@ -450,6 +494,7 @@ async def test_approve_rejects_stale_base_version() -> None:
             pageId="page-1",
             pageSchema=schema,
             baseVersion=13,
+            mode="modify",
         ),
         "Bearer user-token",
     )
@@ -658,7 +703,7 @@ async def test_second_turn_uses_previous_schema_as_base() -> None:
     service = AgentService(client)  # type: ignore[arg-type]
     conversation = await service.create_conversation("u-base", "基线会话", "page-1")
     await service.run(
-        AgentRunRequest(goal="生成营收页面", pageId="page-1", conversationId=conversation.id),
+        AgentRunRequest(goal="生成营收页面", pageId="page-1", conversationId=conversation.id, mode="create"),
         "Bearer user-token",
         user_id="u-base",
     )
@@ -725,7 +770,7 @@ async def test_assistant_message_carries_kind_and_summary() -> None:
     service = AgentService(DraftClient())  # type: ignore[arg-type]
     conversation = await service.create_conversation("u-msg", "摘要会话", "page-1")
     await service.run(
-        AgentRunRequest(goal="生成营收页面", pageId="page-1", conversationId=conversation.id),
+        AgentRunRequest(goal="生成营收页面", pageId="page-1", conversationId=conversation.id, mode="create"),
         "Bearer user-token",
         user_id="u-msg",
     )
@@ -774,7 +819,7 @@ async def test_empty_generated_schema_is_marked_failed() -> None:
             }
 
     service = AgentService(EmptyDraftClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
-    run = await service.run(AgentRunRequest(goal="生成营收页面"), "Bearer user-token")
+    run = await service.run(AgentRunRequest(goal="生成营收页面", mode="create"), "Bearer user-token")
 
     assert run.status == "failed"
     assert run.approval_required is False
@@ -787,8 +832,7 @@ async def test_create_page_goal_triggers_plan_and_generate() -> None:
     service = AgentService(FakeJavaClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
     run = await service.run(
         AgentRunRequest(
-            goal="新建一个营收总览页面，包含筛选区、指标卡、趋势图和明细表"
-        ),
+            goal="新建一个营收总览页面，包含筛选区、指标卡、趋势图和明细表", mode="create"),
         "Bearer user-token",
     )
 
