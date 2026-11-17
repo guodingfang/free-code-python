@@ -16,7 +16,7 @@ from app.agent.models import (
 )
 from app.agent.publish import AgentPublishRequest
 from app.agent.registry import run_registry
-from app.agent.schema import normalize_dotted_keys
+from app.agent.schema import normalize_dotted_keys, top_block_names
 from app.agent.store import run_store
 from app.clients.java import JavaToolClient
 from app.clients.llm import LlmClient
@@ -49,21 +49,13 @@ class AgentService:
                 artifacts["schema"] = schema
             if isinstance(result.get("diff"), dict):
                 artifacts["diff"] = result["diff"]
-            summary = {
-                key: result.get(key)
-                for key in ("validated", "elementCount", "errorCount", "warningCount")
-                if key in result
-            }
+            summary = _page_summary(schema, result)
         elif "generate_page" in tools:
             kind = "page_draft"
             schema = result.get("schema")
             if isinstance(schema, dict):
                 artifacts["schema"] = schema
-            summary = {
-                key: result.get(key)
-                for key in ("validated", "elementCount", "errorCount", "warningCount")
-                if key in result
-            }
+            summary = _page_summary(schema, result)
         elif "plan_page" in tools:
             kind = "plan"
             plan = result.get("plan")
@@ -182,9 +174,17 @@ class AgentService:
                 run.approval_required = bool(
                     isinstance(run.result, dict) and run.result.get("schema") is not None
                 )
+                empty_reason = _empty_page_reason(run.result)
                 if state.get("error"):
                     run.status = "failed"
                     run.error = state["error"]
+                elif empty_reason:
+                    # A page action that produced nothing must not look successful:
+                    # users would otherwise try to apply an empty schema.
+                    run.status = "failed"
+                    run.error = empty_reason
+                    run.answer = f"执行失败：{empty_reason}"
+                    run.approval_required = False
                 elif state.get("action") == "final":
                     run.status = "succeeded"
                 await run_store.save(run)
@@ -217,11 +217,19 @@ class AgentService:
                 run.answer = "执行已中断：客户端断开连接"
                 await run_store.save(run)
             if conversation is not None:
+                agent_result = (
+                    run.result.get("agent") if isinstance(run.result, dict) else None
+                )
+                if not isinstance(agent_result, dict):
+                    agent_result = {}
                 await conversation_store.append(
                     conversation.id,
                     run.id,
                     "assistant",
                     run.answer or run.error or "",
+                    kind=agent_result.get("kind"),
+                    summary=agent_result.get("summary"),
+                    run_status=run.status,
                 )
                 conversation.page_id = run.page_id or conversation.page_id
                 conversation.last_run_id = run.id
@@ -351,3 +359,49 @@ def _older_than(value: str | None, seconds: int) -> bool:
     if created.tzinfo is None:
         created = created.replace(tzinfo=UTC)
     return (datetime.now(UTC) - created).total_seconds() > seconds
+
+
+def _page_summary(schema: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Stable, small summary for lists and conversation bubbles."""
+    summary = {
+        key: result.get(key)
+        for key in ("validated", "elementCount", "errorCount", "warningCount")
+        if key in result
+    }
+    if isinstance(schema, dict):
+        name = schema.get("pageName")
+        if name:
+            summary["pageName"] = name
+        blocks = top_block_names(schema)
+        if blocks:
+            summary["blockCount"] = len(blocks)
+            summary["blockNames"] = blocks
+    if isinstance(result.get("diff"), dict):
+        diff = result["diff"]
+        summary["diffCount"] = sum(
+            len(diff.get(key) or []) for key in ("added", "removed", "modified")
+        )
+    return summary
+
+
+
+def _empty_page_reason(result: Any) -> str | None:
+    """Detect a page action that produced no usable schema.
+
+    free-ai can finish with an empty result (model returned nothing usable) while
+    still reporting success. Marking that as failed keeps the UI honest.
+    """
+    if not isinstance(result, dict):
+        return None
+    agent = result.get("agent")
+    if not isinstance(agent, dict):
+        return None
+    if agent.get("kind") not in ("page_draft", "page_modify"):
+        return None
+    schema = (agent.get("artifacts") or {}).get("schema")
+    if not isinstance(schema, dict):
+        return "页面生成结果缺失，请调整描述后重试"
+    elements = schema.get("elements")
+    if not isinstance(elements, list) or not elements:
+        return "页面生成结果为空，请调整描述后重试"
+    return None

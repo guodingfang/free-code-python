@@ -5,7 +5,7 @@ from typing import Any, ClassVar, TypedDict, cast
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.diff import build_schema_diff
-from app.agent.schema import normalize_dotted_keys
+from app.agent.schema import normalize_dotted_keys, top_block_names
 from app.clients.java import JavaToolClient, JavaToolError
 from app.clients.llm import LlmClient
 
@@ -24,6 +24,47 @@ class AgentState(TypedDict, total=False):
     max_iterations: int
     final_answer: str | None
     error: str | None
+
+
+def describe_schema(result: dict[str, Any]) -> str:
+    """Human readable one-liner for a generated or modified page.
+
+    Conversation history only stores text, so this line has to carry the parts a
+    user needs to recognise the turn: page name, top-level blocks,校验 result.
+    """
+    schema = result.get("schema")
+    if not isinstance(schema, dict):
+        return "已完成页面处理"
+
+    name = schema.get("pageName") or "未命名页面"
+    blocks = top_block_names(schema)
+    parts = [f"「{name}」"]
+    if blocks:
+        parts.append(f"{len(blocks)} 个区块：{'、'.join(blocks)}")
+    else:
+        parts.append("空页面")
+
+    if result.get("validated") is True:
+        warnings = len((result.get("validation") or {}).get("warnings") or [])
+        parts.append("校验通过" if not warnings else f"校验通过（{warnings} 条提示）")
+    elif result.get("validated") is False:
+        errors = len((result.get("validation") or {}).get("errors") or [])
+        parts.append("校验未通过" if not errors else f"校验未通过（{errors} 处问题）")
+    else:
+        parts.append("本次未做结构校验")
+
+    diff = result.get("diff")
+    if isinstance(diff, dict):
+        touched = sum(len(diff.get(key) or []) for key in ("added", "removed", "modified"))
+        if touched:
+            parts.append(f"改动 {touched} 个元素")
+
+    return "已生成页面草稿：" + "，".join(parts)
+
+
+def _block_names(schema: dict[str, Any], limit: int = 6) -> list[str]:
+    """Deprecated shim kept for readability of older call sites."""
+    return top_block_names(schema, limit)
 
 
 TRANSIENT_MARKERS = (
@@ -219,7 +260,7 @@ class AgentGraph:
             if "modify_page" not in tools:
                 return "modify_page"
             return "final"
-        wants_generate = any(
+        wants_generate = create_intent or any(
             word in goal
             for word in (
                 "生成页面",
@@ -247,9 +288,26 @@ class AgentGraph:
             word in goal for word in ("先检索", "先查", "先看", "先分析")
         ):
             return "search_knowledge"
-        if any(
-            word in goal for word in ("规划", "生成", "设计", "做一个", "搭建", "开发", "实现", "填充", "补全", "页面方案")
-        ) and "plan_page" not in tools:
+        if (
+            any(
+                word in goal
+                for word in (
+                    "规划",
+                    "生成",
+                    "设计",
+                    "做一个",
+                    "搭建",
+                    "开发",
+                    "实现",
+                    "填充",
+                    "补全",
+                    "页面方案",
+                    "新建",
+                    "创建",
+                )
+            )
+            and "plan_page" not in tools
+        ):
             return "plan_page"
         if any(word in goal for word in ("有哪些组件", "组件列表", "可用组件")):
             return "list_components"
@@ -442,8 +500,8 @@ class AgentGraph:
         if isinstance(result, dict):
             if result.get("planId"):
                 return f"已完成规划，planId={result['planId']}"
-            if result.get("schema") is not None:
-                return f"已生成页面草稿，校验={result.get('validated')}"
+            if isinstance(result.get("schema"), dict):
+                return describe_schema(result)
             if result.get("citations"):
                 return f"检索完成，返回 {len(result['citations'])} 条引用"
         error = state.get("error")

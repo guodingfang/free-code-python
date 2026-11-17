@@ -71,6 +71,11 @@ class AgentMessage(BaseModel):
     role: str
     content: str
     created_at: str
+    # Snapshot of what this turn produced, so history stays readable without an
+    # extra GET /runs/{run_id} per message. Mirrors run.result.agent.{kind,summary}.
+    kind: str | None = None
+    summary: dict[str, Any] | None = None
+    run_status: str | None = None
 
 
 class AgentConversationDetail(BaseModel):

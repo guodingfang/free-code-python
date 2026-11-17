@@ -673,3 +673,126 @@ async def test_second_turn_uses_previous_schema_as_base() -> None:
     assert FakeJavaClient.last_page_schema is not None
     assert FakeJavaClient.last_page_schema["pageName"] == "第一轮产物"
     assert "fresh" in (FakeJavaClient.last_page_schema.get("elementsMap") or {})
+@pytest.mark.asyncio
+async def test_assistant_message_carries_kind_and_summary() -> None:
+    schema = {
+        "pageId": "page-1",
+        "pageName": "营收总览",
+        "elements": [
+            {
+                "id": "root",
+                "type": "PageContainer",
+                "elements": [
+                    {"id": "b1", "type": "CardPro", "name": "筛选区"},
+                    {"id": "b2", "type": "CardPro", "name": "指标卡"},
+                ],
+            }
+        ],
+        "elementsMap": {},
+    }
+
+    class DraftClient(FakeJavaClient):
+        async def plan_page(
+            self, goal: str, authorization: str, page_id: str | None = None
+        ) -> dict[str, Any]:
+            return {
+                "planId": "plan-1",
+                "summary": "ok",
+                "confidence": "high",
+                "sections": [],
+                "citations": [],
+                "risks": [],
+                "openQuestions": [],
+                "warnings": [],
+                "plan": {"summary": "ok"},
+            }
+
+        async def generate_page(
+            self,
+            plan_id: str,
+            authorization: str,
+            page_id: str | None = None,
+            page_schema: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": schema,
+                "validated": True,
+                "validation": {"errors": [], "warnings": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    service = AgentService(DraftClient())  # type: ignore[arg-type]
+    conversation = await service.create_conversation("u-msg", "摘要会话", "page-1")
+    await service.run(
+        AgentRunRequest(goal="生成营收页面", pageId="page-1", conversationId=conversation.id),
+        "Bearer user-token",
+        user_id="u-msg",
+    )
+
+    detail = await AgentService.get_conversation(conversation.id, "u-msg")
+    assistant = [m for m in detail.messages if m.role == "assistant"]
+    assert assistant
+    message = assistant[-1]
+    assert message.kind == "page_draft"
+    assert message.run_status == "succeeded"
+    assert message.summary is not None
+    assert "营收总览" in message.content
+    assert "筛选区" in message.content
+    assert "校验通过" in message.content
+@pytest.mark.asyncio
+async def test_empty_generated_schema_is_marked_failed() -> None:
+    class EmptyDraftClient(FakeJavaClient):
+        async def plan_page(
+            self, goal: str, authorization: str, page_id: str | None = None
+        ) -> dict[str, Any]:
+            return {
+                "planId": "plan-1",
+                "summary": "ok",
+                "confidence": "high",
+                "sections": [],
+                "citations": [],
+                "risks": [],
+                "openQuestions": [],
+                "warnings": [],
+                "plan": {"summary": "ok"},
+            }
+
+        async def generate_page(
+            self,
+            plan_id: str,
+            authorization: str,
+            page_id: str | None = None,
+            page_schema: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": {},
+                "validated": False,
+                "validation": {"errors": [], "warnings": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    service = AgentService(EmptyDraftClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(AgentRunRequest(goal="生成营收页面"), "Bearer user-token")
+
+    assert run.status == "failed"
+    assert run.approval_required is False
+    assert run.error is not None
+    assert "结果为空" in run.error
+    assert run.answer is not None
+    assert "执行失败" in run.answer
+@pytest.mark.asyncio
+async def test_create_page_goal_triggers_plan_and_generate() -> None:
+    service = AgentService(FakeJavaClient(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(
+            goal="新建一个营收总览页面，包含筛选区、指标卡、趋势图和明细表"
+        ),
+        "Bearer user-token",
+    )
+
+    tools = [step.tool for step in run.steps]
+    assert tools == ["plan_page", "confirm_plan", "generate_page"]
+    assert run.result is not None
+    assert run.result["agent"]["kind"] == "page_draft"

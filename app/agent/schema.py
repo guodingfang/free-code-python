@@ -39,3 +39,29 @@ def _merge(current: Any, incoming: Any) -> Any:
             merged[key] = _merge(merged.get(key), value)
         return merged
     return incoming
+
+
+def top_block_names(schema: dict[str, Any], limit: int = 6) -> list[str]:
+    """Names of the page's top-level blocks.
+
+    Generated schemas wrap everything in one PageContainer, so the readable
+    structure lives one level down; fall back to the flat list when absent.
+    """
+    elements = schema.get("elements")
+    root = elements[0] if isinstance(elements, list) and elements else None
+    children: list[Any] = []
+    if isinstance(root, dict) and isinstance(root.get("elements"), list):
+        children = root["elements"]
+    if not children and isinstance(elements, list):
+        children = elements
+
+    names: list[str] = []
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        label = child.get("name") or child.get("type")
+        if label:
+            names.append(str(label))
+        if len(names) >= limit:
+            break
+    return names

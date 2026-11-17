@@ -2,6 +2,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import redis.asyncio as redis
 
@@ -120,6 +121,9 @@ class ConversationStore:
         run_id: str | None,
         role: str,
         content: str,
+        kind: str | None = None,
+        summary: dict[str, Any] | None = None,
+        run_status: str | None = None,
     ) -> AgentMessage:
         message = AgentMessage(
             id=str(uuid.uuid4()),
@@ -128,6 +132,9 @@ class ConversationStore:
             role=role,
             content=content,
             created_at=datetime.now(UTC).isoformat(),
+            kind=kind,
+            summary=summary,
+            run_status=run_status,
         )
         await self.add_message(message)
         conversation = await self.get(conversation_id)
