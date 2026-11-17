@@ -55,7 +55,31 @@ FREE_AGENT_JAVA_TIMEOUT_SECONDS=30
 
 Do not commit tokens or credentials.
 
-## Deployment
+'## Identity
+
+The service trusts `X-User-Id`, injected by `free-gateway` after it verifies the JWT and
+strips any client-supplied identity headers. This mirrors the Java services, so the
+deployment boundary (no published port) is what protects it.
+
+Decoding the JWT subject inside the agent is **off by default**; enable it only when
+debugging directly against 8085:
+
+```text
+FREE_AGENT_ALLOW_DECODED_JWT_FALLBACK=true
+```
+
+Scripts under `scripts/` expect credentials from the environment:
+
+```text
+FREE_AGENT_BASE_URL       default http://127.0.0.1:8080
+FREE_AGENT_TEST_USER
+FREE_AGENT_TEST_PASSWORD
+FREE_AGENT_TEST_PAGE_ID   optional
+```
+
+Never commit a username/password pair.
+
+## Deployment'
 
 The service is internal-only. It should be reached through `free-gateway` at `/api/agent/**`
 and must not publish a host port in production.

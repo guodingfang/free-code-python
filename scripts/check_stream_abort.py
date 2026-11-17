@@ -1,25 +1,38 @@
-"""Live check: abort an SSE stream mid-run and verify the run is closed out."""
+"""Live check: abort an SSE stream mid-run and verify the run is closed out.
+
+Credentials come from the environment so nothing secret lands in git:
+  FREE_AGENT_BASE_URL      default http://127.0.0.1:8080
+  FREE_AGENT_TEST_USER     required
+  FREE_AGENT_TEST_PASSWORD required
+"""
 
 import asyncio
 import json
+import os
+import sys
 
 import httpx
 
-BASE = "http://192.168.9.147:8080"
+BASE = os.getenv("FREE_AGENT_BASE_URL", "http://127.0.0.1:8080")
+USER = os.getenv("FREE_AGENT_TEST_USER", "")
+PASSWORD = os.getenv("FREE_AGENT_TEST_PASSWORD", "")
 
 
 async def main() -> None:
+    if not USER or not PASSWORD:
+        print("set FREE_AGENT_TEST_USER / FREE_AGENT_TEST_PASSWORD first")
+        raise SystemExit(2)
+
     async with httpx.AsyncClient(base_url=BASE, timeout=30) as client:
         login = await client.post(
-            "/api/auth/login",
-            json={"username": "admin", "password": "admin123"},
+            "/api/auth/login", json={"username": USER, "password": PASSWORD}
         )
         token = login.json()["data"]["token"]
         headers = {"Authorization": f"Bearer {token}"}
 
         created = await client.post(
             "/api/agent/conversations",
-            json={"title": "P0验证", "pageId": "2116091024491933698"},
+            json={"title": "abort-check", "pageId": os.getenv("FREE_AGENT_TEST_PAGE_ID")},
             headers=headers,
         )
         conv = created.json()["data"]["id"]

@@ -10,14 +10,18 @@ class Settings(BaseSettings):
 
     app_name: str = "free-agent"
     app_port: int = 8085
-    log_level: str = "INFO"
 
     # Java gateway/tool API. Python never connects to business databases.
+    # The caller's Authorization header is always forwarded; self-reported user
+    # ids are never trusted.
     java_base_url: str = "http://free-gateway:8080"
     java_timeout_seconds: float = 30.0
 
-    # Forward the caller's Authorization header to Java; do not trust self-reported user ids.
-    forward_authorization: bool = True
+    # Identity comes from free-gateway's X-User-Id header, which the gateway strips
+    # from inbound requests and re-injects after verifying the JWT. Set this to true
+    # only for local debugging straight against 8085: it falls back to decoding the
+    # Authorization subject WITHOUT signature verification.
+    allow_decoded_jwt_fallback: bool = False
 
     # Optional OpenAI-compatible router. Empty config disables LLM routing.
     llm_base_url: str = ""

@@ -48,21 +48,47 @@ def _llm(settings: Settings = Depends(get_settings)) -> LlmClient:  # noqa: B008
     )
 
 
-def _user_id(authorization: str) -> str:
-    """Decode the gateway-verified JWT subject for history ownership."""
+def _decoded_subject(authorization: str) -> str:
+    """Read the JWT subject WITHOUT verifying the signature.
+
+    Only usable as a local-debug fallback: free-gateway is the single authority
+    that verifies tokens and then injects X-User-Id.
+    """
     try:
         token = authorization.removeprefix("Bearer ").strip()
         payload = token.split(".")[1]
         padding = "=" * (-len(payload) % 4)
         data = json.loads(base64.urlsafe_b64decode(payload + padding))
         return str(data.get("sub") or data.get("username") or "")
-    except Exception:  # noqa: BLE001 - invalid token will still be rejected by Java
+    except Exception:  # noqa: BLE001 - malformed token yields no identity
         return ""
 
 
+def _require_user_id(x_user_id: str | None, authorization: str | None) -> str:
+    """Resolve the caller identity the same way the Java services do.
+
+    X-User-Id is injected by free-gateway after it strips any client-supplied
+    value, so it is the only trusted source. Decoding Authorization is a
+    development-only fallback and must stay off in deployed environments.
+    """
+    if x_user_id:
+        return x_user_id.strip()
+    if authorization and get_settings().allow_decoded_jwt_fallback:
+        subject = _decoded_subject(authorization)
+        if subject:
+            return subject
+    raise AgentApiError(
+        status.HTTP_401_UNAUTHORIZED, 1002, "无法识别用户身份，请重新登录"
+    )
+
+
 async def _owned_run(run_id: str, user_id: str) -> AgentRun:
+    if not user_id:
+        raise AgentApiError(
+            status.HTTP_401_UNAUTHORIZED, 1002, "无法识别用户身份，请重新登录"
+        )
     run = await AgentService.get(run_id)
-    if run is None or (user_id and run.user_id != user_id):
+    if run is None or run.user_id != user_id:
         raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, "run not found")
     return run
 
@@ -86,6 +112,7 @@ def _summary_run(run: AgentRun) -> dict[str, Any]:
 async def create_conversation(
     request: AgentConversationCreateRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
 ) -> dict[str, Any]:
     if not authorization:
@@ -93,7 +120,7 @@ async def create_conversation(
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     try:
         conversation = await AgentService(client).create_conversation(
-            _user_id(authorization), request.title, request.page_id
+            _require_user_id(x_user_id, authorization), request.title, request.page_id
         )
         return ok(conversation.model_dump())
     finally:
@@ -104,11 +131,12 @@ async def create_conversation(
 async def list_conversations(
     request: AgentConversationListRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
 ) -> dict[str, Any]:
     if not authorization:
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     rows, total = await AgentService.list_conversations(
-        _user_id(authorization), request.page, request.page_size
+        _require_user_id(x_user_id, authorization), request.page, request.page_size
     )
     return ok(
         {
@@ -124,12 +152,13 @@ async def list_conversations(
 async def get_conversation(
     conversation_id: str,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
 ) -> dict[str, Any]:
     if not authorization:
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     try:
-        detail = await AgentService(None).get_conversation(  # type: ignore[arg-type]
-            conversation_id, _user_id(authorization)
+        detail = await AgentService.get_conversation(
+            conversation_id, _require_user_id(x_user_id, authorization)
         )
         return ok(detail.model_dump())
     except LookupError as exc:
@@ -140,6 +169,7 @@ async def get_conversation(
 async def create_run(
     request: AgentRunRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
     llm: LlmClient = Depends(_llm),  # noqa: B008
 ) -> dict[str, Any]:
@@ -149,7 +179,7 @@ async def create_run(
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     service = AgentService(client, llm)
     try:
-        run = await service.run(request, authorization, user_id=_user_id(authorization))
+        run = await service.run(request, authorization, user_id=_require_user_id(x_user_id, authorization))
         return ok(run.model_dump())
     finally:
         await client.aclose()
@@ -160,11 +190,12 @@ async def create_run(
 async def list_runs(
     request: AgentRunListRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
 ) -> dict[str, Any]:
     if not authorization:
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     runs, total = await AgentService.list(
-        _user_id(authorization), request.page, request.page_size, request.status
+        _require_user_id(x_user_id, authorization), request.page, request.page_size, request.status
     )
     return ok(
         {
@@ -180,10 +211,11 @@ async def list_runs(
 async def get_run(
     run_id: str,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
 ) -> dict[str, Any]:
     if not authorization:
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
-    run = await _owned_run(run_id, _user_id(authorization))
+    run = await _owned_run(run_id, _require_user_id(x_user_id, authorization))
     return ok(run.model_dump())
 
 
@@ -192,6 +224,7 @@ async def approve_run(
     run_id: str,
     request: AgentApproveRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
 ) -> dict[str, Any]:
     if not authorization:
@@ -199,7 +232,7 @@ async def approve_run(
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     try:
         run = await AgentService(client).approve(
-            run_id, request, authorization, user_id=_user_id(authorization)
+            run_id, request, authorization, user_id=_require_user_id(x_user_id, authorization)
         )
         return ok(run.model_dump())
     except LookupError as exc:
@@ -215,6 +248,7 @@ async def publish_run(
     run_id: str,
     request: AgentPublishRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
 ) -> dict[str, Any]:
     if not authorization:
@@ -222,7 +256,7 @@ async def publish_run(
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     try:
         run = await AgentService(client).publish(
-            run_id, request, authorization, user_id=_user_id(authorization)
+            run_id, request, authorization, user_id=_require_user_id(x_user_id, authorization)
         )
         return ok(run.model_dump())
     except LookupError as exc:
@@ -237,10 +271,11 @@ async def publish_run(
 async def cancel_run(
     run_id: str,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
 ) -> dict[str, Any]:
     if not authorization:
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
-    run = await _owned_run(run_id, _user_id(authorization))
+    run = await _owned_run(run_id, _require_user_id(x_user_id, authorization))
     task = run_registry.cancel(run_id)
     if task is None:
         if run.status == "cancelled":
@@ -258,6 +293,7 @@ async def cancel_run(
 async def stream_run(
     request: AgentRunRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
     llm: LlmClient = Depends(_llm),  # noqa: B008
 ) -> EventSourceResponse:
@@ -288,7 +324,7 @@ async def stream_run(
             sent = 0
             last: AgentRun | None = None
             async for run in AgentService(client, llm).stream(
-                request, authorization, run_id=run_id, user_id=_user_id(authorization)
+                request, authorization, run_id=run_id, user_id=_require_user_id(x_user_id, authorization)
             ):
                 for step in run.steps[sent:]:
                     yield {

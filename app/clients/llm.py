@@ -89,13 +89,6 @@ class LlmClient:
             if self._client is None:
                 await client.aclose()
 
-    async def route(self, goal: str) -> str | None:
-        decision = await self.next_action(goal, [])
-        if not decision:
-            return None
-        action = decision.get("action")
-        return action if action and action != "final" else None
-
     @staticmethod
     def _parse_decision(content: str | None) -> dict[str, str] | None:
         if not content:

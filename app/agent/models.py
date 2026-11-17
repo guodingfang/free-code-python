@@ -22,12 +22,6 @@ class AgentStep(BaseModel):
     latency_ms: int = 0
 
 
-class AgentRunResult(BaseModel):
-    kind: str = "noop"
-    summary: dict[str, Any] = Field(default_factory=dict)
-    artifacts: dict[str, Any] = Field(default_factory=dict)
-
-
 class AgentRun(BaseModel):
     id: str
     user_id: str = ""

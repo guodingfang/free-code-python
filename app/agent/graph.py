@@ -63,11 +63,6 @@ def describe_schema(result: dict[str, Any]) -> str:
     return "已生成页面草稿：" + "，".join(parts)
 
 
-def _block_names(schema: dict[str, Any], limit: int = 6) -> list[str]:
-    """Deprecated shim kept for readability of older call sites."""
-    return top_block_names(schema, limit)
-
-
 TRANSIENT_MARKERS = (
     "连接失败",
     "连接中断",
@@ -118,34 +113,6 @@ class AgentGraph:
         self._llm = llm
         self._max_iterations = max(1, max_iterations)
         self._graph = self._build()
-
-    async def run(
-        self,
-        goal: str,
-        page_id: str | None,
-        authorization: str,
-        history: str = "",
-        base_schema: dict[str, Any] | None = None,
-    ) -> AgentState:
-        return cast(
-            AgentState,
-            await self._graph.ainvoke(
-                {
-                    "goal": goal,
-                    "page_id": page_id,
-                    "authorization": authorization,
-                    "history": history,
-                    "base_schema": base_schema,
-                    "steps": [],
-                    "observations": [],
-                    "result": None,
-                    "iteration": 0,
-                    "max_iterations": self._max_iterations,
-                    "final_answer": None,
-                    "error": None,
-                }
-            ),
-        )
 
     async def stream(
         self,
