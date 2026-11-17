@@ -825,3 +825,84 @@ async def test_list_reconciles_stale_running_runs(
     assert total == 1
     assert rows[0].status == "failed"
     assert "运行中断" in (rows[0].error or "")
+@pytest.mark.asyncio
+async def test_modify_exposes_validation_in_artifacts() -> None:
+    validation = {
+        "validated": True,
+        "errors": [],
+        "warnings": [{"code": "CONTRACT_STYLE_DEFAULTED", "severity": "info"}],
+    }
+    schema = {
+        "pageId": "page-1",
+        "pageName": "营收总览",
+        "elements": [{"id": "root"}],
+        "elementsMap": {"root": {"id": "root", "type": "PageContainer"}},
+    }
+
+    class ValidatingModify(FakeJavaClient):
+        async def modify_page(
+            self,
+            goal: str,
+            page_schema: dict[str, Any],
+            authorization: str,
+            page_id: str | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": schema,
+                "validated": True,
+                "validation": validation,
+                "diff": {"added": [], "removed": [], "modified": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    service = AgentService(ValidatingModify())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="把标题改大一点", pageId="page-1", mode="modify"),
+        "Bearer user-token",
+    )
+
+    agent = (run.result or {})["agent"]
+    assert agent["kind"] == "page_modify"
+    assert agent["artifacts"]["validation"] == validation
+    assert agent["summary"]["validated"] is True
+    assert agent["summary"]["warningCount"] == 1
+    assert agent["summary"]["topLevelElementCount"] == 1
+    assert "elementCount" not in agent["summary"]
+
+
+@pytest.mark.asyncio
+async def test_summary_omits_validation_counters_when_not_validated() -> None:
+    schema = {
+        "pageId": "page-1",
+        "pageName": "营收总览",
+        "elements": [{"id": "root"}],
+        "elementsMap": {},
+    }
+
+    class NoValidation(FakeJavaClient):
+        async def modify_page(
+            self,
+            goal: str,
+            page_schema: dict[str, Any],
+            authorization: str,
+            page_id: str | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": schema,
+                "diff": {"added": [], "removed": [], "modified": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    service = AgentService(NoValidation())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="把标题改大一点", pageId="page-1", mode="modify"),
+        "Bearer user-token",
+    )
+
+    agent = (run.result or {})["agent"]
+    assert "validation" not in agent["artifacts"]
+    for absent in ("validated", "errorCount", "warningCount"):
+        assert absent not in agent["summary"]
+    assert agent["summary"]["topLevelElementCount"] == 1

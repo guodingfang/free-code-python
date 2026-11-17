@@ -484,7 +484,7 @@ class AgentGraph:
             "pageName": data.get("pageName"),
             "moduleId": data.get("moduleId"),
             "version": data.get("version"),
-            "elementCount": len(data.get("elements") or []),
+            "topLevelElementCount": len(data.get("elements") or []),
             "schema": data,
         }
 
@@ -558,17 +558,23 @@ class AgentGraph:
     def _summarize_generate(data: dict[str, Any]) -> dict[str, Any]:
         raw_schema = data.get("schema")
         schema = normalize_dotted_keys(raw_schema) if isinstance(raw_schema, dict) else {}
-        validation = data.get("validation") or {}
+        validation = data.get("validation")
         elements = schema.get("elements") if isinstance(schema, dict) else None
-        return {
-            "validated": data.get("validated"),
+        summary: dict[str, Any] = {
             "repairRounds": data.get("repairRounds"),
             "truncated": data.get("truncated"),
-            "elementCount": len(elements) if isinstance(elements, list) else 0,
-            "errorCount": len(validation.get("errors") or []) if isinstance(validation, dict) else 0,
-            "warningCount": len(validation.get("warnings") or []) if isinstance(validation, dict) else 0,
+            # Top-level only: generated pages wrap everything in one PageContainer.
+            "topLevelElementCount": len(elements) if isinstance(elements, list) else 0,
             "schema": schema,
         }
+        if isinstance(validation, dict):
+            # Counters only make sense when the validator actually ran; keeping them
+            # unconditionally made unvalidated results look validated.
+            summary["validated"] = data.get("validated")
+            summary["errorCount"] = len(validation.get("errors") or [])
+            summary["warningCount"] = len(validation.get("warnings") or [])
+            summary["validation"] = validation
+        return summary
 
     @staticmethod
     def _summarize_modify(

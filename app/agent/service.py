@@ -49,12 +49,16 @@ class AgentService:
                 artifacts["schema"] = schema
             if isinstance(result.get("diff"), dict):
                 artifacts["diff"] = result["diff"]
+            if isinstance(result.get("validation"), dict):
+                artifacts["validation"] = result["validation"]
             summary = _page_summary(schema, result)
         elif "generate_page" in tools:
             kind = "page_draft"
             schema = result.get("schema")
             if isinstance(schema, dict):
                 artifacts["schema"] = schema
+            if isinstance(result.get("validation"), dict):
+                artifacts["validation"] = result["validation"]
             summary = _page_summary(schema, result)
         elif "plan_page" in tools:
             kind = "plan"
@@ -93,7 +97,7 @@ class AgentService:
             kind = "page"
             summary = {
                 key: result.get(key)
-                for key in ("pageId", "pageName", "version", "elementCount")
+                for key in ("pageId", "pageName", "version", "topLevelElementCount")
                 if key in result
             }
         result["agent"] = {"kind": kind, "summary": summary, "artifacts": artifacts}
@@ -373,11 +377,14 @@ def _older_than(value: str | None, seconds: int) -> bool:
 
 def _page_summary(schema: Any, result: dict[str, Any]) -> dict[str, Any]:
     """Stable, small summary for lists and conversation bubbles."""
-    summary = {
-        key: result.get(key)
-        for key in ("validated", "elementCount", "errorCount", "warningCount")
-        if key in result
-    }
+    summary: dict[str, Any] = {}
+    validation = result.get("validation")
+    if isinstance(validation, dict):
+        # Validation runs for both整页生成 and 局部修改; only expose counters when the
+        # validator really returned a report, so no field is ever unbacked.
+        for key in ("validated", "errorCount", "warningCount"):
+            if key in result:
+                summary[key] = result[key]
     if isinstance(schema, dict):
         name = schema.get("pageName")
         if name:
@@ -386,6 +393,9 @@ def _page_summary(schema: Any, result: dict[str, Any]) -> dict[str, Any]:
         if blocks:
             summary["blockCount"] = len(blocks)
             summary["blockNames"] = blocks
+    top_level = result.get("topLevelElementCount")
+    if isinstance(top_level, int):
+        summary["topLevelElementCount"] = top_level
     if isinstance(result.get("diff"), dict):
         diff = result["diff"]
         summary["diffCount"] = sum(
