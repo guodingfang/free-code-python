@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 
 from app.agent.approve import AgentApproveRequest
-from app.agent.models import AgentRunRequest
+from app.agent.models import AgentRun, AgentRunRequest
 from app.agent.service import AgentService
 
 
@@ -531,4 +531,24 @@ async def test_business_plan_failure_is_not_retried() -> None:
 
     assert calls["n"] == 1
     assert run.status == "failed"
+    assert run.answer is not None
     assert "无权限" in run.answer
+
+@pytest.mark.asyncio
+async def test_stale_running_run_is_reconciled() -> None:
+    from app.agent.store import run_store
+
+    run = AgentRun(
+        id="stale-run-1",
+        user_id="u-stale",
+        goal="卡死的运行",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    await run_store.save(run)
+
+    fetched = await AgentService.get("stale-run-1")
+
+    assert fetched is not None
+    assert fetched.status == "failed"
+    assert "运行中断" in (fetched.error or "")

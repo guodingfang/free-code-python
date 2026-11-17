@@ -20,5 +20,9 @@ class RunRegistry:
             return task
         return None
 
+    def is_active(self, run_id: str) -> bool:
+        task = self._tasks.get(run_id)
+        return task is not None and not task.done()
+
 
 run_registry = RunRegistry()

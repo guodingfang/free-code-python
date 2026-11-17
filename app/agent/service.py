@@ -15,10 +15,13 @@ from app.agent.models import (
     AgentStep,
 )
 from app.agent.publish import AgentPublishRequest
+from app.agent.registry import run_registry
 from app.agent.schema import normalize_dotted_keys
 from app.agent.store import run_store
 from app.clients.java import JavaToolClient
 from app.clients.llm import LlmClient
+
+STALE_RUN_SECONDS = 10 * 60
 
 
 class AgentService:
@@ -283,10 +286,42 @@ class AgentService:
 
     @staticmethod
     async def get(run_id: str) -> AgentRun | None:
-        return await run_store.get(run_id)
+        run = await run_store.get(run_id)
+        if run is None:
+            return None
+        await AgentService._reconcile(run)
+        return run
+
+    @staticmethod
+    async def _reconcile(run: AgentRun) -> None:
+        """A run still marked "running" with no live task is dead.
+
+        The process may have crashed or been killed mid-run; without this the
+        frontend keeps polling forever.
+        """
+        if run.status != "running" or run_registry.is_active(run.id):
+            return
+        if not _older_than(run.created_at, STALE_RUN_SECONDS):
+            return
+        run.status = "failed"
+        run.error = run.error or "运行中断：服务重启或连接中断，请重新发起"
+        if run.answer in (None, "", "已完成"):
+            run.answer = "执行失败：运行中断，请重新发起"
+        await run_store.save(run)
 
     @staticmethod
     async def list(
         user_id: str, page: int = 1, page_size: int = 20, status: str | None = None
     ) -> tuple[list[AgentRun], int]:
         return await run_store.list(user_id, page, page_size, status)
+
+def _older_than(value: str | None, seconds: int) -> bool:
+    if not value:
+        return True
+    try:
+        created = datetime.fromisoformat(value)
+    except ValueError:
+        return True
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - created).total_seconds() > seconds
