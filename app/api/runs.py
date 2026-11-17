@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, status
+from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 
 from app.agent.approve import AgentApproveRequest
@@ -25,6 +26,8 @@ from app.clients.llm import LlmClient
 from app.config import Settings, get_settings
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
+
+PING_INTERVAL_SECONDS = 15
 
 
 def _client(
@@ -272,7 +275,15 @@ async def stream_run(
         try:
             yield {
                 "event": "run.started",
-                "data": _sse_data(ok({"runId": run_id, "goal": request.goal})),
+                "data": _sse_data(
+                    ok(
+                        {
+                            "runId": run_id,
+                            "goal": request.goal,
+                            "conversationId": request.conversation_id,
+                        }
+                    )
+                ),
             }
             sent = 0
             last: AgentRun | None = None
@@ -304,4 +315,13 @@ async def stream_run(
             await client.aclose()
             await llm.aclose()
 
-    return EventSourceResponse(events())
+    return EventSourceResponse(
+        events(),
+        # Steps can run for minutes without producing events (plan/generate plus one
+        # retry). Send an explicit envelope ping so clients never mistake the silence
+        # for a dead connection.
+        ping=PING_INTERVAL_SECONDS,
+        ping_message_factory=lambda: ServerSentEvent(
+            event="ping", data=_sse_data(ok({}))
+        ),
+    )

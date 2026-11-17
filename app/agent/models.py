@@ -76,6 +76,7 @@ class AgentMessage(BaseModel):
 class AgentConversationDetail(BaseModel):
     conversation: AgentConversation
     messages: list[AgentMessage] = Field(default_factory=list)
+    last_run_status: str | None = None
 
 
 class AgentConversationCreateRequest(BaseModel):

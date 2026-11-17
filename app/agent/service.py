@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -123,7 +123,7 @@ class AgentService:
         authorization: str,
         run_id: str | None = None,
         user_id: str = "",
-    ) -> AsyncIterator[AgentRun]:
+    ) -> AsyncGenerator[AgentRun, None]:
         conversation: AgentConversation | None = None
         history = ""
         base_schema: dict[str, Any] | None = (
@@ -166,8 +166,8 @@ class AgentService:
                 conversation.id, run.id, "user", request.goal
             )
         await run_store.save(run)
-        yield run.model_copy(deep=True)
         try:
+            yield run.model_copy(deep=True)
             async for state in self._graph.stream(
                 request.goal,
                 page_id,
@@ -191,6 +191,15 @@ class AgentService:
                 yield run.model_copy(deep=True)
         except asyncio.CancelledError:
             run.status = "cancelled"
+            # The cancel API stops the task explicitly; any other cancellation
+            # comes from the client dropping the SSE connection.
+            reason = (
+                "运行已取消"
+                if run_registry.was_cancelled(run.id)
+                else "客户端断开连接"
+            )
+            run.error = reason
+            run.answer = f"执行已中断：{reason}"
             await run_store.save(run)
             raise
         except Exception as exc:  # noqa: BLE001 - run should persist failure
@@ -199,6 +208,14 @@ class AgentService:
             await run_store.save(run)
             yield run.model_copy(deep=True)
         finally:
+            # The client may abort mid-run. Starlette closes the async generator,
+            # which surfaces as GeneratorExit rather than CancelledError, so the
+            # run would otherwise stay "running" forever and block the conversation.
+            if run.status == "running":
+                run.status = "cancelled"
+                run.error = "客户端断开连接"
+                run.answer = "执行已中断：客户端断开连接"
+                await run_store.save(run)
             if conversation is not None:
                 await conversation_store.append(
                     conversation.id,
@@ -224,7 +241,16 @@ class AgentService:
         if conversation is None or (user_id and conversation.user_id != user_id):
             raise LookupError("conversation not found")
         messages = await conversation_store.messages(conversation_id)
-        return AgentConversationDetail(conversation=conversation, messages=messages)
+        last_run_status: str | None = None
+        if conversation.last_run_id:
+            last_run = await AgentService.get(conversation.last_run_id)
+            if last_run is not None:
+                last_run_status = last_run.status
+        return AgentConversationDetail(
+            conversation=conversation,
+            messages=messages,
+            last_run_status=last_run_status,
+        )
 
     @staticmethod
     async def list_conversations(

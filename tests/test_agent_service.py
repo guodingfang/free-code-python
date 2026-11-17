@@ -552,3 +552,124 @@ async def test_stale_running_run_is_reconciled() -> None:
     assert fetched is not None
     assert fetched.status == "failed"
     assert "运行中断" in (fetched.error or "")
+
+
+@pytest.mark.asyncio
+async def test_client_disconnect_marks_run_cancelled() -> None:
+    from contextlib import aclosing
+
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+    async with aclosing(
+        service.stream(AgentRunRequest(goal="营收总览 指标 口径"), "Bearer user-token")
+    ) as stream:
+        first = await stream.__anext__()
+
+    stored = await AgentService.get(first.id)
+
+    assert stored is not None
+    assert stored.status == "cancelled"
+    assert stored.error == "客户端断开连接"
+
+
+@pytest.mark.asyncio
+async def test_conversation_detail_exposes_last_run_status() -> None:
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+    conversation = await service.create_conversation("u-status", "状态会话")
+    run = await service.run(
+        AgentRunRequest(goal="营收总览 指标 口径", conversationId=conversation.id),
+        "Bearer user-token",
+        user_id="u-status",
+    )
+
+    detail = await AgentService.get_conversation(conversation.id, "u-status")
+
+    assert detail.last_run_status == run.status
+    assert any(message.run_id == run.id for message in detail.messages)
+
+
+@pytest.mark.asyncio
+async def test_second_turn_uses_previous_schema_as_base() -> None:
+    class PageFake(FakeJavaClient):
+        async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
+            return {
+                "pageId": page_id,
+                "pageName": "库里的旧页面",
+                "elements": [{"id": "stale"}],
+                "elementsMap": {"stale": {"id": "stale", "type": "Text"}},
+            }
+
+        async def modify_page(
+            self,
+            goal: str,
+            page_schema: dict[str, Any],
+            authorization: str,
+            page_id: str | None = None,
+        ) -> dict[str, Any]:
+            FakeJavaClient.last_page_schema = page_schema
+            changed = dict(page_schema)
+            changed["pageName"] = "第二轮"
+            return {
+                "schema": changed,
+                "validated": True,
+                "validation": {"errors": [], "warnings": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    generation_schema = {
+        "pageId": "page-1",
+        "pageName": "第一轮产物",
+        "elements": [{"id": "fresh"}],
+        "elementsMap": {"fresh": {"id": "fresh", "type": "CardPro"}},
+    }
+
+    class FirstTurnClient(PageFake):
+        async def plan_page(
+            self, goal: str, authorization: str, page_id: str | None = None
+        ) -> dict[str, Any]:
+            return {
+                "planId": "plan-1",
+                "summary": "ok",
+                "confidence": "high",
+                "sections": [],
+                "citations": [],
+                "risks": [],
+                "openQuestions": [],
+                "warnings": [],
+                "plan": {"summary": "ok"},
+            }
+
+        async def generate_page(
+            self,
+            plan_id: str,
+            authorization: str,
+            page_id: str | None = None,
+            page_schema: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": generation_schema,
+                "validated": True,
+                "validation": {"errors": [], "warnings": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    client = FirstTurnClient()
+    service = AgentService(client)  # type: ignore[arg-type]
+    conversation = await service.create_conversation("u-base", "基线会话", "page-1")
+    await service.run(
+        AgentRunRequest(goal="生成营收页面", pageId="page-1", conversationId=conversation.id),
+        "Bearer user-token",
+        user_id="u-base",
+    )
+
+    FakeJavaClient.last_page_schema = None
+    await service.run(
+        AgentRunRequest(goal="把标题改大一点", conversationId=conversation.id, mode="modify"),
+        "Bearer user-token",
+        user_id="u-base",
+    )
+
+    assert FakeJavaClient.last_page_schema is not None
+    assert FakeJavaClient.last_page_schema["pageName"] == "第一轮产物"
+    assert "fresh" in (FakeJavaClient.last_page_schema.get("elementsMap") or {})
