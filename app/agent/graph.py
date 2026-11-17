@@ -236,16 +236,10 @@ class AgentGraph:
     def _forced_action(self, state: AgentState) -> str | None:
         """Only explicit caller intent is forced; nothing is inferred from wording."""
         tools = {item.get("tool") for item in state.get("observations", [])}
-        has_schema = bool(state.get("base_schema"))
         mode = state.get("mode", "auto")
 
         if mode == "modify":
             return "final" if "modify_page" in tools else "modify_page"
-
-        if mode == "diagnose":
-            if not has_schema and "get_page" not in tools and state.get("page_id"):
-                return "get_page"
-            return "final"
 
         if mode == "create":
             if "plan_page" not in tools:

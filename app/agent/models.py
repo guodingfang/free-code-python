@@ -1,6 +1,9 @@
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+# auto 由模型判断；create/modify 是调用方明确表态，优先于模型。
+AgentMode = Literal["auto", "create", "modify"]
 
 
 class AgentRunRequest(BaseModel):
@@ -10,7 +13,7 @@ class AgentRunRequest(BaseModel):
     page_id: str | None = Field(default=None, alias="pageId")
     page_schema: dict[str, Any] | None = Field(default=None, alias="pageSchema")
     base_version: int | None = Field(default=None, alias="baseVersion")
-    mode: str = "auto"
+    mode: AgentMode = "auto"
     conversation_id: str | None = Field(default=None, alias="conversationId")
 
 
