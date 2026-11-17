@@ -98,13 +98,21 @@ def _sse_data(payload: Any) -> str:
 
 
 def _summary_run(run: AgentRun) -> dict[str, Any]:
+    """Trim a run for list responses: keep the stable contract, drop heavy artifacts."""
     data = run.model_dump()
     result = data.get("result")
     if isinstance(result, dict):
-        data["result"] = {
-            "kind": result.get("kind"),
-            "summary": result.get("summary") or {},
-        }
+        agent = result.get("agent")
+        if isinstance(agent, dict):
+            data["result"] = {
+                "agent": {
+                    "kind": agent.get("kind"),
+                    "summary": agent.get("summary") or {},
+                }
+            }
+        else:
+            # Runs created before the agent contract have no structured result.
+            data["result"] = None
     return data
 
 
