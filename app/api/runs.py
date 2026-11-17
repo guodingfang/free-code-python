@@ -18,6 +18,7 @@ from app.agent.models import (
     AgentRunRequest,
 )
 from app.agent.publish import AgentPublishRequest
+from app.agent.quota import run_limiter
 from app.agent.registry import run_registry
 from app.agent.service import AgentService
 from app.api.envelope import AgentApiError, fail_data, ok
@@ -185,11 +186,20 @@ async def create_run(
         await client.aclose()
         await llm.aclose()
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        user_id = _require_user_id(x_user_id, authorization)
+        # 并发闸门放在建 run 之前：超限直接 429，不留下一条注定失败的 run 记录
+        slot = await run_limiter.acquire(user_id)
+    except Exception:
+        await client.aclose()
+        await llm.aclose()
+        raise
     service = AgentService(client, llm)
     try:
-        run = await service.run(request, authorization, user_id=_require_user_id(x_user_id, authorization))
+        run = await service.run(request, authorization, user_id=user_id)
         return ok(run.model_dump())
     finally:
+        await run_limiter.release(slot)
         await client.aclose()
         await llm.aclose()
 
@@ -310,6 +320,15 @@ async def stream_run(
         await llm.aclose()
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
 
+    user_id = _require_user_id(x_user_id, authorization)
+    # 并发闸门放在返回 EventSourceResponse 之前：超限走普通 JSON 429，
+    # 前端不必先解析 SSE 才知道被拒。
+    try:
+        slot = await run_limiter.acquire(user_id)
+    except Exception:
+        await client.aclose()
+        await llm.aclose()
+        raise
     run_id = str(uuid.uuid4())
 
     async def events() -> AsyncIterator[dict[str, str]]:
@@ -332,8 +351,10 @@ async def stream_run(
             sent = 0
             last: AgentRun | None = None
             async for run in AgentService(client, llm).stream(
-                request, authorization, run_id=run_id, user_id=_require_user_id(x_user_id, authorization)
+                request, authorization, run_id=run_id, user_id=user_id
             ):
+                # 单个 run 可能只有 2~4 个状态；每来一个就续期，TTL 只需覆盖最长的单步耗时
+                await run_limiter.renew(slot)
                 for step in run.steps[sent:]:
                     yield {
                         "event": "step.completed",
@@ -355,6 +376,7 @@ async def stream_run(
                     ),
                 }
         finally:
+            await run_limiter.release(slot)
             run_registry.unregister(run_id)
             await client.aclose()
             await llm.aclose()

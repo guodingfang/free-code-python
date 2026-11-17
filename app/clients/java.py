@@ -225,6 +225,9 @@ class JavaToolClient:
             raise JavaToolError(1002, "缺少 Authorization")
         timeout_seconds = kwargs.pop("timeout_seconds", None)
         headers = {"Authorization": authorization}
+        # Name the call in every error: "5000: Java 工具调用失败" alone gave no way to
+        # tell which downstream service misbehaved.
+        where = f"{method} {path}"
         try:
             response = await self._client.request(
                 method, path, headers=headers,
@@ -232,13 +235,16 @@ class JavaToolClient:
                 **kwargs,
             )
         except httpx.HTTPError as exc:
-            raise JavaToolError(5000, f"Java 工具调用失败: {exc}") from exc
+            raise JavaToolError(5000, f"Java 工具调用失败（{where}）: {exc}") from exc
         try:
             body = response.json()
         except ValueError as exc:
-            raise JavaToolError(5000, "Java 工具返回非 JSON") from exc
+            raise JavaToolError(
+                5000, f"Java 工具返回非 JSON（{where}，status={response.status_code}）"
+            ) from exc
         code = body.get("code") if isinstance(body, dict) else None
         if code != 0:
-            message = body.get("message", "Java 工具调用失败") if isinstance(body, dict) else "Java 工具调用失败"
+            default = f"Java 工具调用失败（{where}，code={code}，无错误信息）"
+            message = body.get("message") or default if isinstance(body, dict) else default
             raise JavaToolError(int(code) if isinstance(code, int) else 5000, str(message))
         return body.get("data")

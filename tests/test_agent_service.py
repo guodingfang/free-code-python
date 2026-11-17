@@ -1,4 +1,4 @@
-﻿from typing import Any
+from typing import Any
 
 import pytest
 
@@ -950,3 +950,28 @@ async def test_summary_omits_validation_counters_when_not_validated() -> None:
     for absent in ("validated", "errorCount", "warningCount"):
         assert absent not in agent["summary"]
     assert agent["summary"]["topLevelElementCount"] == 1
+@pytest.mark.asyncio
+async def test_get_page_without_page_id_is_not_called() -> None:
+    """A bare continuation turn must not call get_page with an empty id.
+
+    Java answers that with "1001 缺少必需参数: 'id'" and the run dies for a reason
+    the user cannot act on; the tool needs a pageId that the turn does not have.
+    """
+    calls: list[str] = []
+
+    class RecordingFake(FakeJavaClient):
+        async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
+            calls.append(page_id)
+            return await super().get_page(page_id, authorization)
+
+    service = AgentService(
+        RecordingFake(),  # type: ignore[arg-type]
+        SequenceLlm(["get_page", "plan_page"]),  # type: ignore[arg-type]
+    )
+    run = await service.run(
+        AgentRunRequest(goal="继续"), "Bearer user-token"
+    )
+
+    assert calls == [], "get_page must not be called without a pageId"
+    assert [step.tool for step in run.steps] != ["get_page"]
+    assert run.status == "succeeded"

@@ -3,6 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.agent.conversation_store import conversation_store
+from app.agent.quota import run_limiter
 from app.agent.store import run_store
 from app.api.envelope import AgentApiError
 from app.api.health import router as health_router
@@ -12,6 +13,11 @@ from app.config import get_settings
 settings = get_settings()
 run_store.configure(settings.redis_url)
 conversation_store.configure(settings.redis_url)
+run_limiter.configure(
+    settings.redis_url,
+    settings.max_concurrent_runs_per_user,
+    settings.run_lock_ttl_seconds,
+)
 
 app = FastAPI(
     title="FreeCode Agent",

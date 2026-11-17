@@ -264,6 +264,11 @@ class AgentGraph:
         tools = {item.get("tool") for item in state.get("observations", [])}
         if action in tools:
             return None
+        if action == "get_page":
+            # Never call it without an id: the Java side returns
+            # "1001: 缺少必需参数: 'id'" and the whole run dies on a turn that
+            # simply had no page context (e.g. a bare "继续").
+            return "get_page" if state.get("page_id") else None
         if action == "generate_page":
             if "plan_page" in tools and "confirm_plan" not in tools:
                 return "confirm_plan"
@@ -302,13 +307,18 @@ class AgentGraph:
     async def _act(self, state: AgentState) -> AgentState:
         action = state.get("action", "")
         if action == "get_page":
+            # Hard guard: calling the tool with an empty id produces a Java param
+            # error ("1001 缺少必需参数: 'id'") that aborts the run for a reason the
+            # user cannot act on. Skip the step instead of inventing a new status.
+            page_id = state.get("page_id")
+            if not page_id:
+                return {"iteration": state.get("iteration", 0) + 1}
             return await self._call(
                 state,
                 tool="get_page",
-                call=lambda: self._client.get_page(
-                    state["page_id"] or "", state["authorization"]
-                ),
+                call=lambda: self._client.get_page(page_id, state["authorization"]),
                 summarize=self._summarize_page,
+                retries=1,
             )
         if action == "search_knowledge":
             return await self._call(
@@ -318,6 +328,9 @@ class AgentGraph:
                     state["goal"], state["authorization"], page=1, page_size=5
                 ),
                 summarize=self._summarize_search,
+                # Read-only and idempotent: a transient downstream blip (service
+                # restarting, 500 with no body) must not kill the whole run.
+                retries=1,
             )
         if action == "list_components":
             return await self._call(
@@ -327,6 +340,7 @@ class AgentGraph:
                     state["authorization"], keyword=state["goal"], page=1, page_size=20
                 ),
                 summarize=self._summarize_components,
+                retries=1,
             )
         if action == "list_metrics":
             return await self._call(
@@ -336,6 +350,7 @@ class AgentGraph:
                     state["authorization"], page=1, page_size=50
                 ),
                 summarize=self._summarize_metrics,
+                retries=1,
             )
         if action == "confirm_plan":
             plan = self._latest_plan(state)
