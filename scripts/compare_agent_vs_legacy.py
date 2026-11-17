@@ -103,15 +103,25 @@ def login() -> str:
 class Token:
     """Access tokens live 15 minutes; a full comparison run takes longer.
 
-    Without this the second half of a run fails with 1002 and every case looks
-    broken, which is a harness bug rather than a product finding.
+    Refresh proactively well before expiry, and treat an unparsable body that
+    carries ``1002`` as an expiry so a single case cannot poison the rest of
+    the run.
     """
+
+    REFRESH_AFTER_SECONDS = 12 * 60
 
     def __init__(self) -> None:
         self.value = login()
+        self.issued_at = time.monotonic()
 
     def refresh(self) -> str:
         self.value = login()
+        self.issued_at = time.monotonic()
+        return self.value
+
+    def ensure_fresh(self) -> str:
+        if time.monotonic() - self.issued_at > self.REFRESH_AFTER_SECONDS:
+            self.refresh()
         return self.value
 
     def is_expired_error(self, message: str) -> bool:
@@ -212,10 +222,12 @@ def sse_result(token: str, body: dict, timeout: int) -> dict:
         return done
     if error is not None:
         raise RuntimeError(f"upstream error: {error.get('message') or error}")
-    raise RuntimeError(f"legacy stream produced no done event (events={len(raw)} bytes)")
+    raise RuntimeError(
+        f"legacy stream produced no done event ({len(raw)} bytes): {raw[:160]}"
+    )
 
 
-def sse_post(path: str, token: str, body: dict, timeout: int) -> list[tuple[str, dict]]:
+def sse_post(path: str, token: str, body: dict, timeout: int) -> tuple[list[tuple[str, dict]], str]:
     req = urllib.request.Request(
         BASE + path,
         data=json.dumps(body).encode("utf-8"),
@@ -224,7 +236,7 @@ def sse_post(path: str, token: str, body: dict, timeout: int) -> list[tuple[str,
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", "replace")
-    return list(sse_events(raw))
+    return list(sse_events(raw)), raw
 
 
 def measure_agent(
@@ -246,7 +258,7 @@ def measure_agent(
     for attempt in (1, 2):
         started = time.perf_counter()
         try:
-            events = sse_post("/api/agent/stream", tokens.value, body, AGENT_TIMEOUT)
+            events, raw = sse_post("/api/agent/stream", tokens.ensure_fresh(), body, AGENT_TIMEOUT)
             result.duration_s = round(time.perf_counter() - started, 1)
             run: dict = {}
             message = ""
@@ -256,7 +268,7 @@ def measure_agent(
                     run = data
                     message = str(payload.get("message") or "")
             if not run:
-                raise RuntimeError(f"no terminal event ({len(events)} events)")
+                raise RuntimeError(f"no terminal event ({len(events)} events): {raw[:160]}")
             result.status = run.get("status") or ""
             agent = (run.get("result") or {}).get("agent") or {}
             result.kind = agent.get("kind") or ""
@@ -307,7 +319,7 @@ def measure_legacy(
     for attempt in (1, 2):
         started = time.perf_counter()
         try:
-            done = sse_result(tokens.value, body, LEGACY_TIMEOUT)
+            done = sse_result(tokens.ensure_fresh(), body, LEGACY_TIMEOUT)
             result.duration_s = round(time.perf_counter() - started, 1)
             payload = done.get("result") or {}
             schema = payload.get("schema") or {}
@@ -446,7 +458,7 @@ def main() -> None:
 
     cases = CASES[: args.limit] if args.limit else CASES
     tokens = Token()
-    page_id, page_detail = create_scratch_page(tokens.value)
+    page_id, page_detail = create_scratch_page(tokens.ensure_fresh())
     print(f"scratch page: {page_id}")
 
     results: list[Result] = []
@@ -464,7 +476,7 @@ def main() -> None:
             print(f"{status_label(l)} {l.duration_s}s blocks={l.block_count}")
             results.append(l)
     finally:
-        delete_page(tokens.value, page_id)
+        delete_page(tokens.ensure_fresh(), page_id)
 
     out = Path(args.out)
     text = report(results, cases, out)

@@ -1,0 +1,407 @@
+[
+  {
+    "case": "c1",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 206.2,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 18,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 0,
+    "citation_count": 0,
+    "kind": "page_draft",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "plan_page",
+        "confirm_plan",
+        "generate_page"
+      ],
+      "answer": "已生成页面草稿：「营收总览」，4 个区块：查询条件区、核心指标卡区、营收趋势图区、营收明细表区，校验通过"
+    }
+  },
+  {
+    "case": "c1",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 54.9,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 10,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 2,
+    "citation_count": 0,
+    "kind": "page_generate",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "c2",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 261.6,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 21,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 5,
+    "citation_count": 0,
+    "kind": "page_draft",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "search_knowledge",
+        "plan_page",
+        "confirm_plan",
+        "generate_page"
+      ],
+      "answer": "已生成页面草稿：「月度营收总览」，5 个区块：SearchForm、Div、CardPro、CardPro、Div，校验通过（5 条提示）"
+    }
+  },
+  {
+    "case": "c2",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 74.3,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 7,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 4,
+    "citation_count": 0,
+    "kind": "page_generate",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "c3",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 205.1,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 16,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 3,
+    "citation_count": 0,
+    "kind": "page_draft",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "list_metrics",
+        "plan_page",
+        "confirm_plan",
+        "generate_page"
+      ],
+      "answer": "已生成页面草稿：「营收总览」，5 个区块：查询条件区、核心指标卡、持仓电量趋势、持仓电费结构与对比、持仓明细表，校验通过（3 条提示）"
+    }
+  },
+  {
+    "case": "c3",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 39.2,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 6,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 4,
+    "citation_count": 0,
+    "kind": "page_generate",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "c4",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 227.3,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 18,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 2,
+    "citation_count": 0,
+    "kind": "page_draft",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "search_knowledge",
+        "plan_page",
+        "confirm_plan",
+        "generate_page"
+      ],
+      "answer": "已生成页面草稿：「交易单元营收总览」，5 个区块：查询筛选区、核心营收指标卡、营收趋势区、营收构成区、营收明细区，校验通过（2 条提示）"
+    }
+  },
+  {
+    "case": "c4",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 75.5,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 16,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 3,
+    "citation_count": 0,
+    "kind": "page_generate",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "c5",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 257.3,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 35,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 3,
+    "citation_count": 0,
+    "kind": "page_draft",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "search_knowledge",
+        "plan_page",
+        "confirm_plan",
+        "generate_page"
+      ],
+      "answer": "已生成页面草稿：「营收情况」，5 个区块：SearchForm、CardPro、CardPro、CardPro、CardPro，校验通过（3 条提示）"
+    }
+  },
+  {
+    "case": "c5",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 52.3,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 3,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 4,
+    "citation_count": 0,
+    "kind": "page_generate",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "m1",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 89.1,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 1,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 1,
+    "citation_count": 0,
+    "kind": "page_modify",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "get_page",
+        "modify_page"
+      ],
+      "answer": "已将页面标题放大：字体大小调整为 32px 并加粗，标题文字保持不变。修改已通过校验（仅有 level 属性类型的轻微告警，不影响展示）。"
+    }
+  },
+  {
+    "case": "m1",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 34.8,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 1,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 1,
+    "citation_count": 0,
+    "kind": "page_modify",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "m2",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 99.6,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 3,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 3,
+    "citation_count": 0,
+    "kind": "page_modify",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "get_page",
+        "list_components",
+        "search_knowledge",
+        "modify_page"
+      ],
+      "answer": "已生成页面草稿：「Agent对比测试页-1794904304」，4 个区块：页面容器、标题、趋势图区块、趋势图，校验通过（3 条提示），改动 4 个元素"
+    }
+  },
+  {
+    "case": "m2",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 48.6,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 3,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 4,
+    "citation_count": 0,
+    "kind": "page_modify",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "m3",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 56.8,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 1,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 1,
+    "citation_count": 0,
+    "kind": "page_modify",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "get_page",
+        "modify_page"
+      ],
+      "answer": "已将页面标题文字修改为「营收总览」，修改已通过校验（仅有一条 props.level 类型为 integer 的非阻断警告，不影响展示）。"
+    }
+  },
+  {
+    "case": "m3",
+    "system": "legacy",
+    "ok": true,
+    "duration_s": 24.3,
+    "status": "succeeded",
+    "has_schema": true,
+    "block_count": 1,
+    "validated": true,
+    "error_count": 0,
+    "warning_count": 1,
+    "citation_count": 0,
+    "kind": "page_modify",
+    "error": "",
+    "detail": {
+      "truncated": null
+    }
+  },
+  {
+    "case": "q1",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 22.5,
+    "status": "succeeded",
+    "has_schema": false,
+    "block_count": 0,
+    "validated": null,
+    "error_count": 0,
+    "warning_count": 0,
+    "citation_count": 5,
+    "kind": "search",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "search_knowledge"
+      ],
+      "answer": "营收总览共 5 个指标，粒度均为 month、计算方式均为 remote（由总览接口 neMediumLongPositionOverview/sum 取数，页面直接使用接口值，不重复计算）：\n1) REV_TOTAL_FEE 持仓总电费，"
+    }
+  },
+  {
+    "case": "q1",
+    "system": "legacy",
+    "ok": false,
+    "duration_s": 0.0,
+    "status": "",
+    "has_schema": false,
+    "block_count": 0,
+    "validated": null,
+    "error_count": 0,
+    "warning_count": 0,
+    "citation_count": 0,
+    "kind": "",
+    "error": "legacy assistant has no tool/query capability",
+    "detail": {}
+  },
+  {
+    "case": "q2",
+    "system": "agent",
+    "ok": true,
+    "duration_s": 13.7,
+    "status": "succeeded",
+    "has_schema": false,
+    "block_count": 0,
+    "validated": null,
+    "error_count": 0,
+    "warning_count": 0,
+    "citation_count": 0,
+    "kind": "components",
+    "error": "ok",
+    "detail": {
+      "steps": [
+        "list_components"
+      ],
+      "answer": "当前组件目录查询结果为空（total=0），系统中暂未检索到可用组件。"
+    }
+  },
+  {
+    "case": "q2",
+    "system": "legacy",
+    "ok": false,
+    "duration_s": 0.0,
+    "status": "",
+    "has_schema": false,
+    "block_count": 0,
+    "validated": null,
+    "error_count": 0,
+    "warning_count": 0,
+    "citation_count": 0,
+    "kind": "",
+    "error": "legacy assistant has no tool/query capability",
+    "detail": {}
+  }
+]
