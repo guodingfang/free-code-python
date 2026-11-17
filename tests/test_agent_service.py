@@ -796,3 +796,32 @@ async def test_create_page_goal_triggers_plan_and_generate() -> None:
     assert tools == ["plan_page", "confirm_plan", "generate_page"]
     assert run.result is not None
     assert run.result["agent"]["kind"] == "page_draft"
+@pytest.mark.asyncio
+async def test_list_reconciles_stale_running_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent import store as store_module
+
+    stale = AgentRun(
+        id="stale-list-1",
+        user_id="u-list",
+        goal="列表里的僵尸",
+        status="running",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+
+    async def fake_list(
+        user_id: str,
+        page: int = 1,
+        page_size: int = 20,
+        status: str | None = None,
+    ) -> tuple[list[AgentRun], int]:
+        return [stale], 1
+
+    monkeypatch.setattr(store_module.run_store, "list", fake_list)
+
+    rows, total = await AgentService.list("u-list", page=1, page_size=20)
+
+    assert total == 1
+    assert rows[0].status == "failed"
+    assert "运行中断" in (rows[0].error or "")

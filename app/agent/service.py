@@ -347,7 +347,17 @@ class AgentService:
     async def list(
         user_id: str, page: int = 1, page_size: int = 20, status: str | None = None
     ) -> tuple[list[AgentRun], int]:
-        return await run_store.list(user_id, page, page_size, status)
+        runs, total = await run_store.list(user_id, page, page_size, status)
+        # The list must not keep advertising dead runs as "running"; the same
+        # reconcile used by GET also fixes the page being returned here.
+        for run in runs:
+            if run.status == "running":
+                await AgentService._reconcile(run)
+        if status == "running":
+            runs = [run for run in runs if run.status == "running"]
+            total = len(runs)
+        return runs, total
+
 
 def _older_than(value: str | None, seconds: int) -> bool:
     if not value:

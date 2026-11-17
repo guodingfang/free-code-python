@@ -16,6 +16,7 @@ class AgentState(TypedDict, total=False):
     authorization: str
     history: str
     base_schema: dict[str, Any] | None
+    mode: str
     action: str
     steps: list[dict[str, Any]]
     result: dict[str, Any] | None
