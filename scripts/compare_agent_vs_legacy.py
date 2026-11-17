@@ -100,6 +100,24 @@ def login() -> str:
         return json.loads(resp.read().decode("utf-8"))["data"]["token"]
 
 
+class Token:
+    """Access tokens live 15 minutes; a full comparison run takes longer.
+
+    Without this the second half of a run fails with 1002 and every case looks
+    broken, which is a harness bug rather than a product finding.
+    """
+
+    def __init__(self) -> None:
+        self.value = login()
+
+    def refresh(self) -> str:
+        self.value = login()
+        return self.value
+
+    def is_expired_error(self, message: str) -> bool:
+        return "1002" in message or "token" in message.lower() or "401" in message
+
+
 def base_schema(name: str) -> dict:
     title = {
         "id": "el_title",
@@ -148,11 +166,12 @@ def delete_page(token: str, page_id: str) -> None:
 def sse_events(raw: str):
     """Yield (event, payload) pairs.
 
-    The upstream writer emits ``event:done`` (no space) while the SSE spec allows
-    ``event: done``; both forms must parse or the comparison silently reports
-    false failures.
+    Two upstreams disagree on details that matter to a naive parser:
+      - free-ai writes ``event:done`` (no space); sse-starlette writes ``event: done``
+      - sse-starlette separates frames with CRLF, free-ai with LF
+    Normalising both keeps a 236s run from looking like "0 events".
     """
-    for block in raw.split("\n\n"):
+    for block in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
         if not block.strip():
             continue
         name = None
@@ -196,45 +215,81 @@ def sse_result(token: str, body: dict, timeout: int) -> dict:
     raise RuntimeError(f"legacy stream produced no done event (events={len(raw)} bytes)")
 
 
-def measure_agent(token: str, case: Case, page_id: str | None, page_schema: dict | None) -> Result:
+def sse_post(path: str, token: str, body: dict, timeout: int) -> list[tuple[str, dict]]:
+    req = urllib.request.Request(
+        BASE + path,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", "replace")
+    return list(sse_events(raw))
+
+
+def measure_agent(
+    tokens: Token, case: Case, page_id: str | None, page_schema: dict | None
+) -> Result:
+    """Drive the documented main path: SSE, not the sync endpoint.
+
+    The sync ``/runs`` call is capped by the gateway's 240s response timeout,
+    while a full generate run can take longer — measuring through it reports
+    gateway limits as product failures.
+    """
     result = Result(case=case.key, system="agent")
     body: dict = {"goal": case.goal, "mode": "auto"}
     if page_id:
         body["pageId"] = page_id
     if page_schema:
         body["pageSchema"] = page_schema
-    started = time.perf_counter()
-    try:
-        payload = http_json("POST", "/api/agent/runs", token, body, timeout=AGENT_TIMEOUT)
-        result.duration_s = round(time.perf_counter() - started, 1)
-        run = payload.get("data") or {}
-        result.status = run.get("status") or ""
-        agent = (run.get("result") or {}).get("agent") or {}
-        result.kind = agent.get("kind") or ""
-        summary = agent.get("summary") or {}
-        artifacts = agent.get("artifacts") or {}
-        schema = artifacts.get("schema") or {}
-        result.has_schema = bool(schema.get("elements"))
-        result.block_count = count_elements(schema)
-        result.validated = summary.get("validated")
-        result.error_count = int(summary.get("errorCount") or 0)
-        result.warning_count = int(summary.get("warningCount") or 0)
-        cit = artifacts.get("citations") or (run.get("result") or {}).get("citations") or []
-        result.citation_count = len(cit) if isinstance(cit, list) else 0
-        result.error = run.get("error") or ""
-        result.ok = result.status == "succeeded"
-        result.detail = {
-            "steps": [s.get("tool") for s in (run.get("steps") or [])],
-            "answer": (run.get("answer") or "")[:120],
-        }
-    except Exception as exc:  # noqa: BLE001 - a failed call is data, not a crash
-        result.duration_s = round(time.perf_counter() - started, 1)
-        result.error = f"{type(exc).__name__}: {exc}"
+
+    for attempt in (1, 2):
+        started = time.perf_counter()
+        try:
+            events = sse_post("/api/agent/stream", tokens.value, body, AGENT_TIMEOUT)
+            result.duration_s = round(time.perf_counter() - started, 1)
+            run: dict = {}
+            message = ""
+            for name, payload in events:
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if name in ("run.completed", "run.failed") and isinstance(data, dict):
+                    run = data
+                    message = str(payload.get("message") or "")
+            if not run:
+                raise RuntimeError(f"no terminal event ({len(events)} events)")
+            result.status = run.get("status") or ""
+            agent = (run.get("result") or {}).get("agent") or {}
+            result.kind = agent.get("kind") or ""
+            summary = agent.get("summary") or {}
+            artifacts = agent.get("artifacts") or {}
+            schema = artifacts.get("schema") or {}
+            result.has_schema = bool(schema.get("elements"))
+            result.block_count = count_elements(schema)
+            result.validated = summary.get("validated")
+            result.error_count = int(summary.get("errorCount") or 0)
+            result.warning_count = int(summary.get("warningCount") or 0)
+            cit = artifacts.get("citations") or (run.get("result") or {}).get("citations") or []
+            result.citation_count = len(cit) if isinstance(cit, list) else 0
+            result.error = (run.get("error") or message or "")[:200]
+            result.ok = result.status == "succeeded"
+            result.detail = {
+                "steps": [s.get("tool") for s in (run.get("steps") or [])],
+                "answer": (run.get("answer") or "")[:120],
+            }
+            return result
+        except Exception as exc:  # noqa: BLE001 - a failed call is data, not a crash
+            result.duration_s = round(time.perf_counter() - started, 1)
+            text = f"{type(exc).__name__}: {exc}"
+            result.error = text
+            if attempt == 1 and tokens.is_expired_error(text):
+                tokens.refresh()
+                continue
+            return result
     return result
 
 
 def measure_legacy(
-    token: str, case: Case, page_schema: dict | None, page_id: str | None
+    tokens: Token, case: Case, page_schema: dict | None, page_id: str | None
 ) -> Result:
     result = Result(case=case.key, system="legacy")
     if case.kind == "query":
@@ -249,25 +304,32 @@ def measure_legacy(
     }
     if page_id:
         body["pageId"] = page_id
-    started = time.perf_counter()
-    try:
-        done = sse_result(token, body, LEGACY_TIMEOUT)
-        result.duration_s = round(time.perf_counter() - started, 1)
-        payload = done.get("result") or {}
-        schema = payload.get("schema") or {}
-        result.has_schema = bool(schema.get("elements"))
-        result.validated = payload.get("validated")
-        validation = payload.get("validation") or {}
-        result.error_count = len(validation.get("errors") or [])
-        result.warning_count = len(validation.get("warnings") or [])
-        result.block_count = count_elements(schema)
-        result.status = "succeeded" if result.has_schema else "empty"
-        result.ok = result.has_schema
-        result.kind = scene
-        result.detail = {"truncated": payload.get("truncated")}
-    except Exception as exc:  # noqa: BLE001
-        result.duration_s = round(time.perf_counter() - started, 1)
-        result.error = f"{type(exc).__name__}: {exc}"
+    for attempt in (1, 2):
+        started = time.perf_counter()
+        try:
+            done = sse_result(tokens.value, body, LEGACY_TIMEOUT)
+            result.duration_s = round(time.perf_counter() - started, 1)
+            payload = done.get("result") or {}
+            schema = payload.get("schema") or {}
+            result.has_schema = bool(schema.get("elements"))
+            result.validated = payload.get("validated")
+            validation = payload.get("validation") or {}
+            result.error_count = len(validation.get("errors") or [])
+            result.warning_count = len(validation.get("warnings") or [])
+            result.block_count = count_elements(schema)
+            result.status = "succeeded" if result.has_schema else "empty"
+            result.ok = result.has_schema
+            result.kind = scene
+            result.detail = {"truncated": payload.get("truncated")}
+            return result
+        except Exception as exc:  # noqa: BLE001
+            result.duration_s = round(time.perf_counter() - started, 1)
+            text = f"{type(exc).__name__}: {exc}"
+            result.error = text
+            if attempt == 1 and tokens.is_expired_error(text):
+                tokens.refresh()
+                continue
+            return result
     return result
 
 
@@ -383,8 +445,8 @@ def main() -> None:
         raise SystemExit(2)
 
     cases = CASES[: args.limit] if args.limit else CASES
-    token = login()
-    page_id, page_detail = create_scratch_page(token)
+    tokens = Token()
+    page_id, page_detail = create_scratch_page(tokens.value)
     print(f"scratch page: {page_id}")
 
     results: list[Result] = []
@@ -393,16 +455,16 @@ def main() -> None:
             schema = page_detail if case.kind == "modify" else None
             pid = page_id if case.kind == "modify" else None
             print(f"[{case.key}] agent  ... ", end="", flush=True)
-            a = measure_agent(token, case, pid, schema)
+            a = measure_agent(tokens, case, pid, schema)
             print(f"{status_label(a)} {a.duration_s}s blocks={a.block_count}")
             results.append(a)
 
             print(f"[{case.key}] legacy ... ", end="", flush=True)
-            l = measure_legacy(token, case, schema, pid)
+            l = measure_legacy(tokens, case, schema, pid)
             print(f"{status_label(l)} {l.duration_s}s blocks={l.block_count}")
             results.append(l)
     finally:
-        delete_page(token, page_id)
+        delete_page(tokens.value, page_id)
 
     out = Path(args.out)
     text = report(results, cases, out)
