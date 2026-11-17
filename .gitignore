@@ -9,3 +9,6 @@ dist/
 build/
 *.egg-info/
 .idea/
+
+# 一次性数据迁移备份（含历史 Run 内容，勿入库）
+.backup-agent-state-*.json

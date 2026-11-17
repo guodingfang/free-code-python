@@ -112,3 +112,12 @@ FREE_AGENT_MCP_TRANSPORT=sse
 ```
 
 MCP Server 仍然通过 Java 工具 API 访问业务能力，不直连数据库；写页面不通过 MCP 暴露。
+### 一次性数据迁移
+`summary.elementCount` 已改名为 `topLevelElementCount`，历史 Run 与消息已迁移：
+
+```powershell
+python scripts/migrate_summary_field.py           # dry run
+python scripts/migrate_summary_field.py --apply   # 执行
+```
+
+脚本幂等、保持 TTL，只改 Agent 状态，不触碰业务数据。

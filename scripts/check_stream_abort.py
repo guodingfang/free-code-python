@@ -9,7 +9,6 @@ Credentials come from the environment so nothing secret lands in git:
 import asyncio
 import json
 import os
-import sys
 
 import httpx
 

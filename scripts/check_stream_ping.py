@@ -9,6 +9,7 @@ Credentials come from the environment so nothing secret lands in git:
 import asyncio
 import os
 from collections import Counter
+from itertools import pairwise
 
 import httpx
 
@@ -59,7 +60,7 @@ async def main() -> None:
         print(f"PING_TIMES={pings}")
         print(f"PING_OK={len(pings) >= 2}")
         if len(pings) > 1:
-            print(f"PING_GAPS={[round(b - a, 1) for a, b in zip(pings, pings[1:])]}")
+            print(f"PING_GAPS={[round(b - a, 1) for a, b in pairwise(pings)]}")
 
 
 asyncio.run(main())
