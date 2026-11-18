@@ -36,8 +36,24 @@ app/store/           AgentRun / AgentStep persistence
 py -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[dev]"
-uvicorn app.main:app --host 0.0.0.0 --port 8085
 ```
+
+Then pick one entry point. All of them use `FREE_AGENT_APP_PORT` from `.env` (default `8085`),
+so the port is configured in exactly one place:
+
+```bash
+free-agent            # console script, same entry point the Docker image uses
+python -m app.main    # equivalent
+```
+
+For day-to-day development use the uvicorn CLI, which owns the port itself and adds hot reload:
+
+```bash
+uvicorn app.main:app --reload --port 8085
+```
+
+`FREE_AGENT_APP_PORT` is **not** read on that last path: uvicorn's CLI decides the port, so pass
+`--port` (or set `UVICORN_PORT`) explicitly and keep it equal to `.env`.
 
 Health:
 
@@ -51,11 +67,27 @@ GET http://127.0.0.1:8085/health
 FREE_AGENT_APP_PORT=8085
 FREE_AGENT_JAVA_BASE_URL=http://free-gateway:8080
 FREE_AGENT_JAVA_TIMEOUT_SECONDS=30
+FREE_AGENT_REDIS_URL=redis://127.0.0.1:6379/0
+FREE_AGENT_MAX_CONCURRENT_RUNS_PER_USER=3
+FREE_AGENT_RUN_LOCK_TTL_SECONDS=900
 ```
 
 Do not commit tokens or credentials.
 
-'## Identity
+## Concurrency
+
+单用户同时最多 **3** 个 Agent 任务（`FREE_AGENT_MAX_CONCURRENT_RUNS_PER_USER`）：
+
+- 闸门在进入 Agent 循环**之前**：超限直接返回 `429` + `{"code":1200,"message":"同时进行的 Agent 任务已达上限（3 个）…"}`，
+  不会留下一条注定失败的 run 记录。
+- 状态放 Redis ZSET `free-agent:lock:run:{userId}`（member=run token，score=过期时间戳），
+  多副本共享；未配置 `FREE_AGENT_REDIS_URL` 时退化为进程内计数，并在启动日志告警。
+- 每个 run 推进一步就续期一次；进程崩溃后由 TTL（默认 900s）自动回收名额。
+- 该值必须与 free-code 的 `ai.limits.max-streams-per-user` 保持一致：一个 run 会占用
+  free-ai 的一个生成流，那边超限同样会失败。
+
+
+## Identity
 
 The service trusts `X-User-Id`, injected by `free-gateway` after it verifies the JWT and
 strips any client-supplied identity headers. This mirrors the Java services, so the
@@ -79,7 +111,7 @@ FREE_AGENT_TEST_PAGE_ID   optional
 
 Never commit a username/password pair.
 
-## Deployment'
+## Deployment
 
 The service is internal-only. It should be reached through `free-gateway` at `/api/agent/**`
 and must not publish a host port in production.

@@ -26,6 +26,12 @@ dev = [
   "mypy>=1.11,<2",
 ]
 
+# Single entry point for the service. It reads FREE_AGENT_APP_PORT, so the port is
+# configured in exactly one place (.env / the container environment) instead of being
+# duplicated in the Dockerfile CMD and every developer command line.
+[project.scripts]
+free-agent = "app.main:main"
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

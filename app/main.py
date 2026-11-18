@@ -47,6 +47,21 @@ app.include_router(runs_router)
 
 
 def main() -> None:
+    """Run the service using `FREE_AGENT_APP_PORT` as the single source of truth.
+
+    Entry points, in decreasing order of preference:
+      * console script `free-agent` (see `[project.scripts]`), used by the Docker image
+      * `python -m app.main`
+      * `uvicorn app.main:app --port N` for development, where uvicorn's own CLI
+        owns the port and this function is bypassed.
+
+    The host stays 0.0.0.0 so the same entry point works inside a container; in
+    development prefer the uvicorn CLI with an explicit --host 127.0.0.1.
+    """
     import uvicorn
 
     uvicorn.run("app.main:app", host="0.0.0.0", port=settings.app_port, reload=False)
+
+
+if __name__ == "__main__":
+    main()
