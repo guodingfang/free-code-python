@@ -46,6 +46,10 @@ def top_block_names(schema: dict[str, Any], limit: int = 6) -> list[str]:
 
     Generated schemas wrap everything in one PageContainer, so the readable
     structure lives one level down; fall back to the flat list when absent.
+
+    Models often leave ``name`` empty and put the human label in
+    ``config.props.title`` instead; without that fallback every block reads as
+    its component type ("CardPro, CardPro, CardPro"), which tells the user nothing.
     """
     elements = schema.get("elements")
     root = elements[0] if isinstance(elements, list) and elements else None
@@ -59,9 +63,26 @@ def top_block_names(schema: dict[str, Any], limit: int = 6) -> list[str]:
     for child in children:
         if not isinstance(child, dict):
             continue
-        label = child.get("name") or child.get("type")
+        label = _block_label(child)
         if label:
-            names.append(str(label))
+            names.append(label)
         if len(names) >= limit:
             break
     return names
+
+
+def _block_label(element: dict[str, Any]) -> str | None:
+    """Best human label for one block: name > title/label/text prop > type."""
+    name = element.get("name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    props = (element.get("config") or {}).get("props")
+    if isinstance(props, dict):
+        for key in ("title", "label", "text"):
+            value = props.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    element_type = element.get("type")
+    if isinstance(element_type, str) and element_type.strip():
+        return element_type.strip()
+    return None
