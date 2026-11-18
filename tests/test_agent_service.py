@@ -1008,3 +1008,50 @@ async def test_list_components_does_not_filter_by_goal() -> None:
     assert run.status == "succeeded"
     summary = (run.result or {}).get("agent", {}).get("summary") or {}
     assert summary.get("total") == 55, "the unfiltered total must reach the summary"
+@pytest.mark.asyncio
+async def test_modify_carries_over_overlays_when_model_drops_them() -> None:
+    """局部修改不能因为模型没回吐弹框层就把它删掉。
+
+    overlays 是模型从未被要求编辑的大结构，漏一次就等于删掉页面上所有弹框。
+    """
+    overlay = {"id": "overlay_keep", "kind": "modal", "elements": [], "config": {}}
+    base = {
+        "pageId": "page-1",
+        "pageName": "营收总览",
+        "styleSetIds": ["12", "13"],
+        "elements": [{"id": "root", "type": "PageContainer"}],
+        "elementsMap": {},
+        "overlays": [overlay],
+    }
+    # 模型只回主页面结构，完全不带 overlays / styleSetIds
+    produced = {
+        "pageName": "营收总览",
+        "elements": [{"id": "root", "type": "PageContainer"}],
+        "elementsMap": {},
+    }
+
+    class DroppingModify(FakeJavaClient):
+        async def modify_page(
+            self,
+            goal: str,
+            page_schema: dict[str, Any],
+            authorization: str,
+            page_id: str | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": produced,
+                "diff": {"added": [], "removed": [], "modified": []},
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+    service = AgentService(DroppingModify())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="把标题改大一点", pageId="page-1", pageSchema=base, mode="modify"),
+        "Bearer user-token",
+    )
+
+    agent = (run.result or {})["agent"]
+    schema = agent["artifacts"]["schema"]
+    assert schema["overlays"] == [overlay], "弹框层必须从基线继承"
+    assert schema["styleSetIds"] == ["12", "13"], "页面级样式集必须从基线继承"

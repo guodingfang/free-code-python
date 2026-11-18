@@ -604,8 +604,30 @@ class AgentGraph:
         data: dict[str, Any], before: dict[str, Any]
     ) -> dict[str, Any]:
         summary = AgentGraph._summarize_generate(data)
+        schema = summary.get("schema")
+        if isinstance(schema, dict):
+            AgentGraph._carry_over_layout_fields(schema, before)
         summary["diff"] = build_schema_diff(before, summary.get("schema"))
         return summary
+
+    # 这些顶层字段描述的是页面外壳，局部修改不该由模型负责重写。
+    LAYOUT_FIELDS: ClassVar[tuple[str, ...]] = ("overlays", "styleSetIds")
+
+    @staticmethod
+    def _carry_over_layout_fields(schema: dict[str, Any], before: dict[str, Any]) -> None:
+        """Keep 弹框层 / 页面级样式集 from the base schema when the model drops them.
+
+        These fields are large nested structures the model was never asked to edit;
+        a single omission silently deletes every dialog on the page. Carrying them
+        over from the base schema makes modify deterministic instead of lucky.
+        An explicit empty list from the model is kept as-is (the user may have
+        deleted the layers on purpose).
+        """
+        if not isinstance(before, dict):
+            return
+        for field in AgentGraph.LAYOUT_FIELDS:
+            if field not in schema and field in before:
+                schema[field] = before[field]
 
     @staticmethod
     def _summarize_metrics(data: dict[str, Any]) -> dict[str, Any]:
