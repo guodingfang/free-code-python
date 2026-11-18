@@ -975,3 +975,36 @@ async def test_get_page_without_page_id_is_not_called() -> None:
     assert calls == [], "get_page must not be called without a pageId"
     assert [step.tool for step in run.steps] != ["get_page"]
     assert run.status == "succeeded"
+@pytest.mark.asyncio
+async def test_list_components_does_not_filter_by_goal() -> None:
+    """The goal text must not be sent as a component keyword.
+
+    "系统里有哪些组件" is a question, not a component name. Sending it as
+    ``keyword`` filtered the catalog down to zero and the Agent then answered
+    "there are no components" while 55 existed.
+    """
+    seen: list[str | None] = []
+
+    class RecordingCatalog(FakeJavaClient):
+        async def list_components(
+            self,
+            authorization: str,
+            keyword: str | None = None,
+            page: int = 1,
+            page_size: int = 20,
+        ) -> dict[str, Any]:
+            seen.append(keyword)
+            return {
+                "total": 55,
+                "list": [{"type": "Button", "name": "按钮"}, {"type": "LineChart", "name": "折线图"}],
+            }
+
+    service = AgentService(RecordingCatalog(), FakeLlm("list_components"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="系统里有哪些组件", mode="auto"), "Bearer user-token"
+    )
+
+    assert seen == [None], "list_components must not receive the goal as keyword"
+    assert run.status == "succeeded"
+    summary = (run.result or {}).get("agent", {}).get("summary") or {}
+    assert summary.get("total") == 55, "the unfiltered total must reach the summary"

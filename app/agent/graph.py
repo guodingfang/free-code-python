@@ -336,8 +336,11 @@ class AgentGraph:
             return await self._call(
                 state,
                 tool="list_components",
+                # Never pass the goal as a keyword filter: "系统里有哪些组件" is not a
+                # component name, so everything gets filtered out and the answer
+                # becomes a confident "there are no components" (55 existed).
                 call=lambda: self._client.list_components(
-                    state["authorization"], keyword=state["goal"], page=1, page_size=20
+                    state["authorization"], page=1, page_size=100
                 ),
                 summarize=self._summarize_components,
                 retries=1,
