@@ -8,10 +8,13 @@ depth and whether any container actually has children.
 from __future__ import annotations
 
 import json
+import os
 import urllib.request
 from collections import Counter
 
-BASE = "http://127.0.0.1:8080"
+BASE = os.getenv("FREE_AGENT_BASE_URL", "http://127.0.0.1:8080")
+USER = os.getenv("FREE_AGENT_TEST_USER", "")
+PASSWORD = os.getenv("FREE_AGENT_TEST_PASSWORD", "")
 
 
 def post(path: str, body: dict, token: str | None = None, timeout: int = 60) -> dict:
@@ -57,7 +60,10 @@ def depth_profile(schema: dict) -> tuple[Counter, int, int]:
     return per_depth, max_depth, branching
 
 
-token = post("/api/auth/login", {"username": "admin", "password": "admin123"})["data"]["token"]
+if not USER or not PASSWORD:
+    raise SystemExit("set FREE_AGENT_TEST_USER / FREE_AGENT_TEST_PASSWORD first")
+
+token = post("/api/auth/login", {"username": USER, "password": PASSWORD})["data"]["token"]
 rows = post("/api/agent/runs/list", {"page": 1, "pageSize": 40}, token)["data"]["list"]
 drafts = [
     r

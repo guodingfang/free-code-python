@@ -16,19 +16,45 @@ Java tool APIs and forwards the caller's authorization.
 
 ```text
 app/
-├── main.py          FastAPI entrypoint
-├── config.py        env-driven settings
-└── api/health.py    liveness
+├── main.py            FastAPI 入口（校验错误 → 1001 信封；AgentApiError → 对应 HTTP/code）
+├── config.py          env 驱动配置（FREE_AGENT_ 前缀）
+├── mcp_server.py      只读 MCP Server（stdio / sse）
+├── agent/
+│   ├── graph.py       有界 ReAct 图：守卫 → 显式 mode → LLM 决策 → 降级兜底
+│   ├── service.py     编排：run / stream / approve / publish，result.agent 契约
+│   ├── models.py      Run / Step / Message / 请求 DTO
+│   ├── registry.py    运行中任务的注册与取消
+│   ├── quota.py       单用户并发位（Redis ZSET，未配置 Redis 时退化为进程内）
+│   ├── store.py       Run 持久化（Redis）
+│   ├── conversation_store.py  会话与消息（Redis）
+│   ├── schema.py      dotted-key 归一、区块名提取
+│   └── diff.py        PageSchema 差异
+├── api/
+│   ├── runs.py        /api/agent/** 路由与 SSE
+│   ├── health.py      /health
+│   └── envelope.py    统一响应与 AgentApiError
+└── clients/
+    ├── java.py        调 Java 工具 API（转发调用方 Authorization）
+    └── llm.py         LLM 路由决策（可选，未配置则退化为兜底）
 ```
 
-Planned:
+## Scripts
 
-```text
-app/graph/           LangGraph state machines
-app/tools/           thin adapters to Java tool APIs
-app/clients/         Java HTTP client
-app/store/           AgentRun / AgentStep persistence
-```
+全部读环境变量，不写死凭据（见下方 Environment）：
+
+| 脚本 | 用途 |
+|---|---|
+| `smoke_stack.py` | 全栈冒烟：登录 → 一条短跑，验证网关到 Agent 的链路 |
+| `probe_stream.py` | 只探测 SSE 流：打到哪里、多少字节、出现哪些事件，用于判断是超时还是解析问题 |
+| `schema_depth.py` | 统计历史页面的层级深度，用于发现「一切扁平」的退化 |
+| `check_stream_ping.py` | 验证 SSE 心跳间隔 |
+| `check_stream_abort.py` | 验证客户端断开后 run 收敛为 `cancelled` |
+| `check_history_readable.py` | 验证会话历史的消息结构与可读摘要 |
+| `compare_agent_vs_legacy.py` | Agent 与原 AI 的对比评测，产出 Markdown + JSON |
+| `migrate_summary_field.py` | 一次性数据迁移（`elementCount` → `topLevelElementCount`），幂等 |
+| `run-agent.ps1` | 守护进程：崩溃后自动重启（`-NoRestart` 单次运行） |
+
+已有评测结果：`compare-report-2.md` / `.json`（改造后的 10 条用例对比）。
 
 ## Run
 
@@ -144,7 +170,9 @@ FREE_AGENT_MCP_TRANSPORT=sse
 ```
 
 MCP Server 仍然通过 Java 工具 API 访问业务能力，不直连数据库；写页面不通过 MCP 暴露。
-### 一次性数据迁移
+
+## 一次性数据迁移
+
 `summary.elementCount` 已改名为 `topLevelElementCount`，历史 Run 与消息已迁移：
 
 ```powershell
@@ -153,3 +181,4 @@ python scripts/migrate_summary_field.py --apply   # 执行
 ```
 
 脚本幂等、保持 TTL，只改 Agent 状态，不触碰业务数据。
+

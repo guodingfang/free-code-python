@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -13,7 +14,7 @@ GOAL = sys.argv[2] if len(sys.argv) > 2 else "新建一个营收总览页面，�
 
 login = urllib.request.Request(
     "http://127.0.0.1:8080/api/auth/login",
-    data=json.dumps({"username": "admin", "password": "admin123"}).encode(),
+    data=json.dumps({"username": os.getenv("FREE_AGENT_TEST_USER", ""), "password": os.getenv("FREE_AGENT_TEST_PASSWORD", "")}).encode(),
     headers={"Content-Type": "application/json"},
     method="POST",
 )

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.request
 
-BASE = "http://127.0.0.1:8080"
+BASE = os.getenv("FREE_AGENT_BASE_URL", "http://127.0.0.1:8080")
+USER = os.getenv("FREE_AGENT_TEST_USER", "")
+PASSWORD = os.getenv("FREE_AGENT_TEST_PASSWORD", "")
 GOAL = sys.argv[1] if len(sys.argv) > 1 else "系统里有哪些组件"
 
 
@@ -47,7 +50,10 @@ def stream(body: dict, token: str, timeout: int = 600) -> list[tuple[str, dict]]
     return out
 
 
-token = post("/api/auth/login", {"username": "admin", "password": "admin123"})["data"]["token"]
+if not USER or not PASSWORD:
+    raise SystemExit("set FREE_AGENT_TEST_USER / FREE_AGENT_TEST_PASSWORD first")
+
+token = post("/api/auth/login", {"username": USER, "password": PASSWORD})["data"]["token"]
 print("login: ok")
 
 events = stream({"goal": GOAL}, token)
