@@ -23,4 +23,8 @@ build/
 # free-ocr 冒烟产物
 services/ocr/scripts/_sample.png
 services/ocr/scripts/_scan.pdf
+services/ocr/scripts/_scan8.pdf
 services/ocr/scripts/_sample.jpg
+
+# pytest 临时目录（偶尔落在仓库根）
+/pytest-of-*/
