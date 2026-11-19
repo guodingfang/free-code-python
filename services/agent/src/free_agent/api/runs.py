@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import base64
 import json
 import uuid
@@ -9,22 +9,22 @@ from fastapi import APIRouter, Depends, Header, status
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 
-from app.agent.approve import AgentApproveRequest
-from app.agent.models import (
+from free_agent.agent.approve import AgentApproveRequest
+from free_agent.agent.models import (
     AgentConversationCreateRequest,
     AgentConversationListRequest,
     AgentRun,
     AgentRunListRequest,
     AgentRunRequest,
 )
-from app.agent.publish import AgentPublishRequest
-from app.agent.quota import run_limiter
-from app.agent.registry import run_registry
-from app.agent.service import AgentService
-from app.api.envelope import AgentApiError, fail_data, ok
-from app.clients.java import JavaToolClient
-from app.clients.llm import LlmClient
-from app.config import Settings, get_settings
+from free_agent.agent.publish import AgentPublishRequest
+from free_agent.agent.quota import run_limiter
+from free_agent.agent.registry import run_registry
+from free_agent.agent.service import AgentService
+from free_agent.api.envelope import AgentApiError, fail_data, ok
+from free_agent.clients.java import JavaToolClient
+from free_agent.clients.llm import LlmClient
+from free_agent.config import Settings, get_settings
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 

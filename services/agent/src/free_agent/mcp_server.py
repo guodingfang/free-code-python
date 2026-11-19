@@ -1,12 +1,12 @@
-import json
+﻿import json
 import logging
 import os
 from typing import Any, cast
 
 from mcp.server.fastmcp import Context, FastMCP
 
-from app.clients.java import JavaToolClient
-from app.config import get_settings
+from free_agent.clients.java import JavaToolClient
+from free_agent.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()

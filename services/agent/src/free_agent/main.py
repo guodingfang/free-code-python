@@ -1,14 +1,14 @@
-from fastapi import FastAPI, Request
+﻿from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.agent.conversation_store import conversation_store
-from app.agent.quota import run_limiter
-from app.agent.store import run_store
-from app.api.envelope import AgentApiError
-from app.api.health import router as health_router
-from app.api.runs import router as runs_router
-from app.config import get_settings
+from free_agent.agent.conversation_store import conversation_store
+from free_agent.agent.quota import run_limiter
+from free_agent.agent.store import run_store
+from free_agent.api.envelope import AgentApiError
+from free_agent.api.health import router as health_router
+from free_agent.api.runs import router as runs_router
+from free_agent.config import get_settings
 
 settings = get_settings()
 run_store.configure(settings.redis_url)
@@ -51,8 +51,8 @@ def main() -> None:
 
     Entry points, in decreasing order of preference:
       * console script `free-agent` (see `[project.scripts]`), used by the Docker image
-      * `python -m app.main`
-      * `uvicorn app.main:app --port N` for development, where uvicorn's own CLI
+      * `python -m free_agent.main`
+      * `uvicorn free_agent.main:app --port N` for development, where uvicorn's own CLI
         owns the port and this function is bypassed.
 
     The host stays 0.0.0.0 so the same entry point works inside a container; in
@@ -60,7 +60,7 @@ def main() -> None:
     """
     import uvicorn
 
-    uvicorn.run("app.main:app", host="0.0.0.0", port=settings.app_port, reload=False)
+    uvicorn.run("free_agent.main:app", host="0.0.0.0", port=settings.app_port, reload=False)
 
 
 if __name__ == "__main__":

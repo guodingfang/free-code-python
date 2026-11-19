@@ -1,4 +1,4 @@
-"""free-agent application package.
+﻿"""free_agent package (free-agent service).
 
 Silence one third-party pending-deprecation warning that langgraph emits at import
 time and that we cannot avoid from our own code:
@@ -14,8 +14,8 @@ anywhere in the package), so there is no call site of ours to fix. The warning i
 informational only: the current behaviour is still `allowed_objects="core"`.
 Revisit this filter when langgraph starts passing an explicit value.
 
-This package __init__ is imported before any `app.*` submodule, so the filter is in
-place before `app.agent.graph` imports langgraph.
+This package __init__ is imported before any `free_agent.*` submodule, so the filter is in
+place before `free_agent.agent.graph` imports langgraph.
 """
 
 import warnings

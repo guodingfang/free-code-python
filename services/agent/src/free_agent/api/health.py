@@ -1,6 +1,6 @@
-from fastapi import APIRouter
+﻿from fastapi import APIRouter
 
-from app.config import get_settings
+from free_agent.config import get_settings
 
 router = APIRouter(tags=["health"])
 

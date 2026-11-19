@@ -1,12 +1,21 @@
-# free-agent
+# free-code-python
 
-FreeCode Agent orchestration service.
+FreeCode 平台的 Python 侧服务集合（单仓多服务）。Java 侧在同一平台的 `be-free-code` 仓库。
+
+| 服务 | 端口 | 目录 | 职责 |
+| --- | --- | --- | --- |
+| `free-agent` | 8085 | `services/agent` | Agent 编排：ReAct 图、工具调用、run 状态、SSE |
+| `free-ocr` | 8086 | `services/ocr` | OCR：图片字节 → 文本 / 行 / 置信度，无状态、不落盘、不连库 |
+
+两个服务**独立打包、独立镜像、独立部署**，互相不 import，只通过 HTTP/JSON 契约通信。
 
 ## Boundaries
 
 ```text
 Python: Agent loop, tool selection, run state, SSE
-Java:   business capabilities, permissions, ACL, writes, audit
+        OCR inference (image bytes -> text), stateless
+Java:   business capabilities, permissions, ACL, writes, audit,
+        page rendering, chunking, versioning, task queue
 ```
 
 Python **must not** connect to business MySQL/MongoDB/Redis. All business access goes through
@@ -15,28 +24,50 @@ Java tool APIs and forwards the caller's authorization.
 ## Layout
 
 ```text
-app/
-├── main.py            FastAPI 入口（校验错误 → 1001 信封；AgentApiError → 对应 HTTP/code）
-├── config.py          env 驱动配置（FREE_AGENT_ 前缀）
-├── mcp_server.py      只读 MCP Server（stdio / sse）
-├── agent/
-│   ├── graph.py       有界 ReAct 图：守卫 → 显式 mode → LLM 决策 → 降级兜底
-│   ├── service.py     编排：run / stream / approve / publish，result.agent 契约
-│   ├── models.py      Run / Step / Message / 请求 DTO
-│   ├── registry.py    运行中任务的注册与取消
-│   ├── quota.py       单用户并发位（Redis ZSET，未配置 Redis 时退化为进程内）
-│   ├── store.py       Run 持久化（Redis）
-│   ├── conversation_store.py  会话与消息（Redis）
-│   ├── schema.py      dotted-key 归一、区块名提取
-│   └── diff.py        PageSchema 差异
-├── api/
-│   ├── runs.py        /api/agent/** 路由与 SSE
-│   ├── health.py      /health
-│   └── envelope.py    统一响应与 AgentApiError
-└── clients/
-    ├── java.py        调 Java 工具 API（转发调用方 Authorization）
-    └── llm.py         LLM 路由决策（可选，未配置则退化为兜底）
+services/
+├── agent/                        free-agent，8085
+│   ├── pyproject.toml            package free_agent
+│   ├── src/free_agent/
+│   │   ├── main.py               FastAPI 入口（校验错误 → 1001 信封；AgentApiError → 对应 HTTP/code）
+│   │   ├── config.py             env 驱动配置（FREE_AGENT_ 前缀）
+│   │   ├── mcp_server.py         只读 MCP Server（stdio / sse）
+│   │   ├── agent/
+│   │   │   ├── graph.py          有界 ReAct 图：守卫 → 显式 mode → LLM 决策 → 降级兜底
+│   │   │   ├── service.py        编排：run / stream / approve / publish，result.agent 契约
+│   │   │   ├── models.py         Run / Step / Message / 请求 DTO
+│   │   │   ├── registry.py       运行中任务的注册与取消
+│   │   │   ├── quota.py          单用户并发位（Redis ZSET，未配置 Redis 时退化为进程内）
+│   │   │   ├── store.py          Run 持久化（Redis）
+│   │   │   ├── conversation_store.py  会话与消息（Redis）
+│   │   │   ├── schema.py         dotted-key 归一、区块名提取
+│   │   │   └── diff.py           PageSchema 差异
+│   │   ├── api/
+│   │   │   ├── runs.py           /api/agent/** 路由与 SSE
+│   │   │   ├── health.py         /health
+│   │   │   └── envelope.py       统一响应与 AgentApiError
+│   │   └── clients/
+│   │       ├── java.py           调 Java 工具 API（转发调用方 Authorization）
+│   │       └── llm.py            LLM 路由决策（可选，未配置则退化为兜底）
+│   └── tests/
+└── ocr/                          free-ocr，8086
+    ├── pyproject.toml            package free_ocr
+    ├── src/free_ocr/
+    │   ├── main.py               /ocr、/health、/version
+    │   ├── config.py             FREE_OCR_* 配置
+    │   ├── schema.py             请求/响应契约
+    │   ├── engine.py             RapidOCR / PaddleOCR / Null + 输出解析
+    │   └── errors.py             413/422/429/503/401 统一错误体
+    └── tests/
+
+docker/
+├── agent.Dockerfile              构建上下文 = 仓库根
+└── ocr.Dockerfile
+
+pyproject.toml                    仓库根：只放 ruff / pytest / mypy 工具配置（不是安装包）
+scripts/                          运维与联调脚本（读环境变量，不写死凭据）
 ```
+
+`free_ocr` 的接口契约与错误码见 `services/ocr/README.md`。
 
 ## Scripts
 
@@ -58,34 +89,68 @@ app/
 
 ## Run
 
+每个服务独立安装。**不要在仓库根 `pip install -e .`**（根 pyproject 只有工具配置）。
+
 ```bash
-py -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\activate
-pip install -e ".[dev]"
+
+pip install -e "services/agent[dev]"
+pip install -e "services/ocr[rapidocr,dev]"    # OCR 需要 Python < 3.13（onnxruntime 限制）
 ```
 
-Then pick one entry point. All of them use `FREE_AGENT_APP_PORT` from `.env` (default `8085`),
-so the port is configured in exactly one place:
+> Python 版本：`free-agent` 3.11+ 即可；`free-ocr` 的 `rapidocr-onnxruntime` 要求 **< 3.13**，
+> 所以统一用 3.12 最省心。
+
+`free-agent` 有两个等价入口，都用 `FREE_AGENT_APP_PORT`（来自 `.env`，默认 `8085`）：
+端口只有这一个真源。
 
 ```bash
-free-agent            # console script, same entry point the Docker image uses
-python -m app.main    # equivalent
+free-agent                  # console script，镜像也用它
+python -m free_agent.main   # equivalent
 ```
 
-For day-to-day development use the uvicorn CLI, which owns the port itself and adds hot reload:
+日常开发用 uvicorn CLI，它自己决定端口并带热重载：
 
 ```bash
-uvicorn app.main:app --reload --port 8085
+uvicorn free_agent.main:app --reload --port 8085
 ```
 
-`FREE_AGENT_APP_PORT` is **not** read on that last path: uvicorn's CLI decides the port, so pass
-`--port` (or set `UVICORN_PORT`) explicitly and keep it equal to `.env`.
+`FREE_AGENT_APP_PORT` 在这条路径上**不生效**：uvicorn CLI 自己管端口，请显式传 `--port`
+（或设 `UVICORN_PORT`），并保持与 `.env` 一致。
 
-Health:
+`free-ocr` 同理：
+
+```bash
+free-ocr                                  # 读 FREE_OCR_APP_PORT，默认 8086
+python -m free_ocr.main                   # equivalent
+uvicorn free_ocr.main:app --port 8086     # 开发期，端口由 CLI 决定
+```
+
+Health：
 
 ```text
-GET http://127.0.0.1:8085/health
+GET http://127.0.0.1:8085/health      # agent
+GET http://127.0.0.1:8086/health      # ocr（未就绪返回 503，含 warmed/detail）
 ```
+
+跑测试（根目录一次跑两个服务）：
+
+```bash
+pytest                      # services/agent/tests + services/ocr/tests
+pytest services/ocr/tests   # 只跑 OCR
+```
+
+## Docker
+
+构建上下文是仓库根，每个服务一个 Dockerfile：
+
+```bash
+docker build -f docker/agent.Dockerfile -t free-code-python/agent .
+docker build -f docker/ocr.Dockerfile   -t free-code-python/ocr   .
+```
+
+⚠️ 内网常对 `docker.io/python:3.12-slim` 返回 403，请改用可用 registry 并建议 pin digest。
 
 ## Environment
 
@@ -158,7 +223,7 @@ list_metrics
 ```bash
 $env:FREE_AGENT_MCP_TOKEN="<user-jwt>"
 $env:FREE_AGENT_MCP_TRANSPORT="stdio"   # 或 sse
-python -m app.mcp_server
+python -m free_agent.mcp_server
 ```
 
 SSE 模式：

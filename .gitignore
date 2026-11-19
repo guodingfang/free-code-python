@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv312/
 .env
 .pytest_cache/
 .mypy_cache/
@@ -10,5 +11,16 @@ build/
 *.egg-info/
 .idea/
 
+# uv 本地缓存（DSH/受限环境下 HOME 的 uv cache 不可写，指向仓库内）
+.uv-cache/
+
+# pip 在仓库根留下的临时目录（安装中断时会出现）
+/pip-*/
+
 # 一次性数据迁移备份（含历史 Run 内容，勿入库）
 .backup-agent-state-*.json
+
+# free-ocr 冒烟产物
+services/ocr/scripts/_sample.png
+services/ocr/scripts/_scan.pdf
+services/ocr/scripts/_sample.jpg

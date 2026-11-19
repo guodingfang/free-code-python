@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import logging
 import time
 import uuid
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import redis.asyncio as redis
 from fastapi import status
 
-from app.api.envelope import AgentApiError
+from free_agent.api.envelope import AgentApiError
 
 logger = logging.getLogger(__name__)
 

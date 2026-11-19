@@ -1,13 +1,13 @@
-import time
+﻿import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 
-from app.agent.diff import build_schema_diff
-from app.agent.schema import normalize_dotted_keys, top_block_names
-from app.clients.java import JavaToolClient, JavaToolError
-from app.clients.llm import LlmClient
+from free_agent.agent.diff import build_schema_diff
+from free_agent.agent.schema import normalize_dotted_keys, top_block_names
+from free_agent.clients.java import JavaToolClient, JavaToolError
+from free_agent.clients.llm import LlmClient
 
 
 class AgentState(TypedDict, total=False):

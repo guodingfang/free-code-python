@@ -1,11 +1,11 @@
-import json
+﻿import json
 import logging
 from datetime import datetime
 from typing import Any
 
 import redis.asyncio as redis
 
-from app.agent.models import AgentRun
+from free_agent.agent.models import AgentRun
 
 logger = logging.getLogger(__name__)
 

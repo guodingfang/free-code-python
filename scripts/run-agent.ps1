@@ -1,4 +1,4 @@
-# Starts free-agent and keeps it alive.
+﻿# Starts free-agent and keeps it alive.
 #
 # Why: if the process dies, free-gateway has no upstream for /api/agent/**
 # and the frontend sees an opaque 500. This script restarts it automatically.
@@ -24,7 +24,7 @@ Set-Location $root
 
 while ($true) {
     Write-Host "[run-agent] starting uvicorn on $Port $(Get-Date -Format 'HH:mm:ss')"
-    & $python -m uvicorn app.main:app --host 127.0.0.1 --port $Port --log-level info
+    & $python -m uvicorn free_agent.main:app --host 127.0.0.1 --port $Port --log-level info
     $code = $LASTEXITCODE
     Write-Host "[run-agent] exited with $code $(Get-Date -Format 'HH:mm:ss')"
     if ($NoRestart) {

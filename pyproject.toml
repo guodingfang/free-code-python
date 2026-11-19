@@ -1,36 +1,14 @@
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
-
-[project]
-name = "free-agent"
-version = "0.1.0"
-description = "FreeCode Agent orchestration service"
-requires-python = ">=3.11"
-dependencies = [
-  "fastapi>=0.115,<1",
-  "uvicorn[standard]>=0.30,<1",
-  "pydantic-settings>=2.5,<3",
-  "httpx>=0.27,<1",
-  "langgraph>=0.2,<1",
-  "sse-starlette>=2.1,<3",
-  "redis>=5.0,<6",
-  "mcp>=1.0,<2",
-]
-
-[project.optional-dependencies]
-dev = [
-  "pytest>=8.3,<9",
-  "pytest-asyncio>=0.24,<1",
-  "ruff>=0.7,<1",
-  "mypy>=1.11,<2",
-]
-
-# Single entry point for the service. It reads FREE_AGENT_APP_PORT, so the port is
-# configured in exactly one place (.env / the container environment) instead of being
-# duplicated in the Dockerfile CMD and every developer command line.
-[project.scripts]
-free-agent = "app.main:main"
+# free-code-python 仓库根配置（不是安装包）。
+#
+# 本仓是「单仓多服务」：每个服务自带 pyproject.toml，独立安装、独立镜像、独立部署。
+#   services/agent    free-agent  8085
+#   services/ocr      free-ocr    8086
+#
+# 安装（每个服务各自）：
+#   pip install -e "services/agent[dev]"
+#   pip install -e "services/ocr[rapidocr,dev]"
+#
+# 不要再在仓库根执行 `pip install -e .`：根目录没有 [project]，也没有代码。
 
 [tool.ruff]
 line-length = 100
@@ -38,8 +16,11 @@ target-version = "py311"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+# 服务各自带 tests/；根目录只放工具配置
+testpaths = ["services/agent/tests", "services/ocr/tests"]
+pythonpath = ["services/agent/src", "services/ocr/src"]
 
 [tool.mypy]
 python_version = "3.11"
 strict = true
+mypy_path = "services/agent/src:services/ocr/src"

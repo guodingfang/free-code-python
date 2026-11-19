@@ -1,4 +1,4 @@
-import json
+﻿import json
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -6,7 +6,7 @@ from typing import Any
 
 import redis.asyncio as redis
 
-from app.agent.models import AgentConversation, AgentMessage
+from free_agent.agent.models import AgentConversation, AgentMessage
 
 logger = logging.getLogger(__name__)
 

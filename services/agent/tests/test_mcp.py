@@ -1,6 +1,6 @@
-import pytest
+﻿import pytest
 
-from app.mcp_server import mcp
+from free_agent.mcp_server import mcp
 
 
 @pytest.mark.asyncio

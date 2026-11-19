@@ -1,6 +1,6 @@
-import pytest
+﻿import pytest
 
-from app.agent.quota import RunLimiter
+from free_agent.agent.quota import RunLimiter
 
 
 def _limiter(limit: int = 3) -> RunLimiter:

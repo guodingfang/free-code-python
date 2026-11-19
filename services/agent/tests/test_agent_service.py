@@ -1,10 +1,10 @@
-from typing import Any
+﻿from typing import Any
 
 import pytest
 
-from app.agent.approve import AgentApproveRequest
-from app.agent.models import AgentRun, AgentRunRequest
-from app.agent.service import AgentService
+from free_agent.agent.approve import AgentApproveRequest
+from free_agent.agent.models import AgentRun, AgentRunRequest
+from free_agent.agent.service import AgentService
 
 
 class FakeLlm:
@@ -267,14 +267,14 @@ async def test_approve_saves_generated_draft() -> None:
 
 @pytest.mark.asyncio
 async def test_approve_normalizes_dotted_schema_keys() -> None:
-    from app.agent.schema import normalize_dotted_keys
+    from free_agent.agent.schema import normalize_dotted_keys
 
     normalized = normalize_dotted_keys({"config": {"props": {"formItem.name": "x"}}})
     assert normalized == {"config": {"props": {"formItem": {"name": "x"}}}}
 
 @pytest.mark.asyncio
 async def test_publish_requires_saved_page() -> None:
-    from app.agent.publish import AgentPublishRequest
+    from free_agent.agent.publish import AgentPublishRequest
 
     service = AgentService(
         FakeJavaClient(),  # type: ignore[arg-type]
@@ -296,7 +296,7 @@ async def test_publish_requires_saved_page() -> None:
 async def test_run_registry_cancel() -> None:
     import asyncio
 
-    from app.agent.registry import RunRegistry
+    from free_agent.agent.registry import RunRegistry
 
     registry = RunRegistry()
     task = asyncio.create_task(asyncio.sleep(10))
@@ -506,7 +506,7 @@ async def test_approve_rejects_stale_base_version() -> None:
 
 @pytest.mark.asyncio
 async def test_failed_step_reports_error_in_answer() -> None:
-    from app.clients.java import JavaToolError
+    from free_agent.clients.java import JavaToolError
 
     class Failing(FakeJavaClient):
         async def plan_page(
@@ -527,7 +527,7 @@ async def test_failed_step_reports_error_in_answer() -> None:
 
 @pytest.mark.asyncio
 async def test_transient_plan_failure_retries_once() -> None:
-    from app.clients.java import JavaToolError
+    from free_agent.clients.java import JavaToolError
 
     calls = {"n": 0}
 
@@ -560,7 +560,7 @@ async def test_transient_plan_failure_retries_once() -> None:
 
 @pytest.mark.asyncio
 async def test_business_plan_failure_is_not_retried() -> None:
-    from app.clients.java import JavaToolError
+    from free_agent.clients.java import JavaToolError
 
     calls = {"n": 0}
 
@@ -581,7 +581,7 @@ async def test_business_plan_failure_is_not_retried() -> None:
 
 @pytest.mark.asyncio
 async def test_stale_running_run_is_reconciled() -> None:
-    from app.agent.store import run_store
+    from free_agent.agent.store import run_store
 
     run = AgentRun(
         id="stale-run-1",
@@ -844,7 +844,7 @@ async def test_create_page_goal_triggers_plan_and_generate() -> None:
 async def test_list_reconciles_stale_running_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.agent import store as store_module
+    from free_agent.agent import store as store_module
 
     stale = AgentRun(
         id="stale-list-1",

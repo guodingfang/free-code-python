@@ -1,7 +1,7 @@
-import httpx
+﻿import httpx
 import pytest
 
-from app.clients.java import JavaToolClient, JavaToolError
+from free_agent.clients.java import JavaToolClient, JavaToolError
 
 
 @pytest.mark.asyncio
