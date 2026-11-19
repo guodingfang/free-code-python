@@ -1,4 +1,4 @@
-﻿import time
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, ClassVar, TypedDict, cast
 
@@ -17,6 +17,9 @@ class AgentState(TypedDict, total=False):
     history: str
     base_schema: dict[str, Any] | None
     mode: str
+    # 参考图 id：只在真正调 Java 生成/规划时透传；
+    # ReAct 决策的 LLM 调用不带图（每轮 2k tokens × N 轮不可接受）
+    image_ids: list[str]
     action: str
     wants_page: bool
     steps: list[dict[str, Any]]
@@ -77,6 +80,16 @@ TRANSIENT_MARKERS = (
 )
 
 
+def _image_kwargs(state: AgentState) -> dict[str, Any]:
+    """参考图只在有图时才作为 kwarg 传。
+
+    无图时不传这个参数，调用签名与加图之前完全一致 —— 这样既保证老行为零变化，
+    也不会让所有测试替身都跟着改签名。
+    """
+    ids = state.get("image_ids") or []
+    return {"image_ids": list(ids)} if ids else {}
+
+
 def _is_transient(exc: JavaToolError) -> bool:
     """Upstream flakes are worth one retry; business rejections are not."""
     if exc.code == 5000:
@@ -134,6 +147,7 @@ class AgentGraph:
         history: str = "",
         base_schema: dict[str, Any] | None = None,
         mode: str = "auto",
+        image_ids: list[str] | None = None,
     ) -> AsyncIterator[AgentState]:
         async for state in self._graph.astream(
             {
@@ -143,6 +157,7 @@ class AgentGraph:
                 "history": history,
                 "base_schema": base_schema,
                 "mode": mode,
+                "image_ids": list(image_ids or ()),
                 "steps": [],
                 "observations": [],
                 "result": None,
@@ -373,6 +388,7 @@ class AgentGraph:
             generate_plan_id: str | None = self._latest_plan_id(state)
             if not generate_plan_id:
                 return {"error": "generate_page 缺少 planId", "iteration": state.get("iteration", 0) + 1}
+            extra = _image_kwargs(state)
             return await self._call(
                 state,
                 tool="generate_page",
@@ -381,6 +397,7 @@ class AgentGraph:
                     state["authorization"],
                     page_id=state.get("page_id"),
                     page_schema=self._latest_page_schema(state),
+                    **extra,
                 ),
                 summarize=self._summarize_generate,
             )
@@ -388,6 +405,7 @@ class AgentGraph:
             base = state.get("base_schema") or self._latest_page_schema(state)
             if not isinstance(base, dict):
                 return {"error": "modify_page 缺少当前页面 Schema", "iteration": state.get("iteration", 0) + 1}
+            extra = _image_kwargs(state)
             return await self._call(
                 state,
                 tool="modify_page",
@@ -396,15 +414,17 @@ class AgentGraph:
                     base,
                     state["authorization"],
                     page_id=state.get("page_id"),
+                    **extra,
                 ),
                 summarize=lambda data: self._summarize_modify(data, base),
                 retries=1,
             )
+        extra = _image_kwargs(state)
         return await self._call(
             state,
             tool="plan_page",
             call=lambda: self._client.plan_page(
-                state["goal"], state["authorization"], page_id=state.get("page_id")
+                state["goal"], state["authorization"], page_id=state.get("page_id"), **extra
             ),
             summarize=self._summarize_plan,
             retries=1,

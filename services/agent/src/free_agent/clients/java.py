@@ -24,8 +24,9 @@ class JavaToolClient:
         timeout_seconds: float = 30.0,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
+        self._base_url = base_url.rstrip("/")
         self._client = http_client or httpx.AsyncClient(
-            base_url=base_url.rstrip("/"),
+            base_url=self._base_url,
             timeout=httpx.Timeout(timeout_seconds),
         )
 
@@ -97,6 +98,7 @@ class JavaToolClient:
         page_schema: dict[str, Any] | None = None,
         message: str | None = None,
         timeout_seconds: float = 240.0,
+        image_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"planId": plan_id}
         if page_id:
@@ -105,6 +107,8 @@ class JavaToolClient:
             payload["pageSchema"] = page_schema
         if message:
             payload["message"] = message
+        if image_ids:
+            payload["imageIds"] = list(image_ids)
         headers = {"Authorization": authorization, "Content-Type": "application/json"}
         async with self._client.stream(
             "POST",
@@ -141,6 +145,7 @@ class JavaToolClient:
         authorization: str,
         page_id: str | None = None,
         timeout_seconds: float = 240.0,
+        image_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "scene": "page_modify",
@@ -149,6 +154,8 @@ class JavaToolClient:
         }
         if page_id:
             payload["pageId"] = page_id
+        if image_ids:
+            payload["imageIds"] = list(image_ids)
         headers = {"Authorization": authorization, "Content-Type": "application/json"}
         async with self._client.stream(
             "POST",
@@ -179,6 +186,28 @@ class JavaToolClient:
             raise JavaToolError(1200, "page/modify 未返回 done 事件")
 
     @staticmethod
+    def _dns_hint(exc: httpx.HTTPError) -> str:
+        """主机名解析失败时补一句可执行的排查提示。
+
+        `http://free-gateway:8080` 是 Docker 内部服务名，在宿主机上必然解析不到；
+        这类失败最常见的原因是 `.env` 没被加载（`java_base_url` 用了默认值）。
+        """
+        text = str(exc)
+        dns_markers = (
+            "getaddrinfo failed",  # Windows
+            "Name or service not known",  # Linux
+            "nodename nor servname",  # macOS
+            "Temporary failure in name resolution",
+        )
+        if not any(marker in text for marker in dns_markers):
+            return ""
+        return (
+            "；主机名无法解析。若在宿主机（非容器）运行，请把 "
+            "FREE_AGENT_JAVA_BASE_URL 设为 http://127.0.0.1:8080，"
+            "并确认 .env 已加载（默认读仓库根的 .env，也可用 FREE_AGENT_ENV_FILE 指定）"
+        )
+
+    @staticmethod
     def _sse_data(lines: list[str]) -> dict[str, Any]:
         try:
             data = json.loads("\n".join(lines))
@@ -191,6 +220,7 @@ class JavaToolClient:
         authorization: str,
         page_id: str | None = None,
         module_id: str | None = None,
+        image_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         context: dict[str, Any] = {}
         if page_id:
@@ -198,6 +228,8 @@ class JavaToolClient:
         if module_id:
             context["moduleId"] = module_id
         payload = {"message": goal, "context": context}
+        if image_ids:
+            payload["imageIds"] = list(image_ids)
         data = await self._post(
             "/api/ai/page/plan", payload, authorization, timeout_seconds=150
         )
@@ -235,7 +267,13 @@ class JavaToolClient:
                 **kwargs,
             )
         except httpx.HTTPError as exc:
-            raise JavaToolError(5000, f"Java 工具调用失败（{where}）: {exc}") from exc
+            # 报错必须带上实际请求的 base_url：只写 "Java 工具调用失败" 时，
+            # getaddrinfo 这类「主机名解析不到」的问题根本看不出是在连哪个地址。
+            raise JavaToolError(
+                5000,
+                f"Java 工具调用失败（{where} → {self._base_url}）: {exc}"
+                f"{self._dns_hint(exc)}",
+            ) from exc
         try:
             body = response.json()
         except ValueError as exc:

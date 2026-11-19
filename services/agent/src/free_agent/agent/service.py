@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -171,6 +171,7 @@ class AgentService:
                 history=history,
                 base_schema=base_schema,
                 mode=request.mode,
+                image_ids=request.image_ids,
             ):
                 run.steps = [AgentStep(**step) for step in state.get("steps", [])]
                 run.result = self._build_result(state)

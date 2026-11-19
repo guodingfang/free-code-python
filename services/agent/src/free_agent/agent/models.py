@@ -15,6 +15,9 @@ class AgentRunRequest(BaseModel):
     base_version: int | None = Field(default=None, alias="baseVersion")
     mode: AgentMode = "auto"
     conversation_id: str | None = Field(default=None, alias="conversationId")
+    # 参考图 id（先调 free-ai 的 /api/ai/images/upload 获取）。
+    # Agent 只透传 id，不接触图片字节；ReAct 决策 LLM 也不带图。
+    image_ids: list[str] = Field(default_factory=list, alias="imageIds", max_length=4)
 
 
 class AgentStep(BaseModel):

@@ -25,6 +25,8 @@ services/ocr/scripts/_sample.png
 services/ocr/scripts/_scan.pdf
 services/ocr/scripts/_scan8.pdf
 services/ocr/scripts/_shot.png
+services/ocr/scripts/_uimock.png
+services/ocr/scripts/_table.png
 services/ocr/scripts/_digital.pdf
 services/ocr/scripts/_sample.jpg
 
