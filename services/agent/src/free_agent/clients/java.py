@@ -66,6 +66,24 @@ class JavaToolClient:
         data = await self._get("/api/pages/detail", {"id": page_id}, authorization)
         return data if isinstance(data, dict) else {"pageId": page_id}
 
+    async def get_image_detail(
+        self, image_id: str, authorization: str
+    ) -> dict[str, Any] | None:
+        """取参考图元数据（free-ai `AiImageVO`）。
+
+        图片过期 / 已删除 / free-ai 不可用都返回 None，由调用方降级成「只存 id」——
+        拼一张历史消息的展示信息，不值得让整轮 run 失败。
+        """
+        try:
+            data = await self._get(
+                "/api/ai/images/detail", {"id": image_id}, authorization
+            )
+        except JavaToolError as exc:
+            if exc.code in (1100, 1002) or exc.code == 5000:
+                return None
+            raise
+        return data if isinstance(data, dict) else None
+
     async def list_components(
         self, authorization: str, keyword: str | None = None, page: int = 1, page_size: int = 50
     ) -> dict[str, Any]:

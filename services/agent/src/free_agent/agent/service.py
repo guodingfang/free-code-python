@@ -13,6 +13,7 @@ from free_agent.agent.models import (
     AgentConversationDetail,
     AgentConversationGroup,
     AgentMessage,
+    AgentMessageImage,
     AgentRun,
     AgentRunRequest,
     AgentStep,
@@ -78,6 +79,26 @@ def _images_to_send(request: AgentRunRequest, already_seen: set[str]) -> list[st
             len(request.image_ids),
         )
     return [item for item in request.image_ids if item not in already_seen]
+
+
+def _image_ref(image_id: str, detail: dict[str, Any] | None) -> AgentMessageImage:
+    """把 free-ai 的图片元数据转成消息里的展示快照。
+
+    拿不到元数据（已过期 / 已删除 / free-ai 暂时不可用）时只留 id：
+    历史消息至少要能显示「这张图当时存在」，不该因为元数据缺失整条消息报错。
+    """
+    if not detail:
+        return AgentMessageImage(image_id=image_id)
+    expires = detail.get("expiresAt")
+    return AgentMessageImage(
+        image_id=image_id,
+        filename=detail.get("filename"),
+        content_type=detail.get("contentType"),
+        size=int(detail["size"]) if detail.get("size") is not None else None,
+        width=detail.get("width"),
+        height=detail.get("height"),
+        expires_at=str(expires) if expires else None,
+    )
 
 
 class AgentService:
@@ -212,15 +233,22 @@ class AgentService:
             goal=request.goal,
             page_id=page_id,
             base_version=request.base_version,
+            image_ids=list(request.image_ids),
             status="running",
             created_at=datetime.now(UTC).isoformat(),
         )
         if conversation is not None:
             # 记录**完整**的 imageIds（不是本轮实际发送的子集），
-            # 下一轮据此判断"这张图已经成功用过了"
+            # 下一轮据此判断"这张图已经成功用过了"。
+            # 同时把元数据抓成快照落库：刷新页面后前端要显示缩略图、
+            # 文件名与过期时间，而图片 7 天后就从 free-ai 消失了。
             await conversation_store.append(
-                conversation.id, run.id, "user", request.goal,
+                conversation.id,
+                run.id,
+                "user",
+                request.goal,
                 image_ids=request.image_ids,
+                images=await self._resolve_images(request.image_ids, authorization),
             )
         await run_store.save(run)
         images_to_send = _images_to_send(request, already_seen)
@@ -429,6 +457,25 @@ class AgentService:
     ) -> tuple[list[AgentConversation], bool]:
         moved = await conversation_store.delete_group(group_id, user_id)
         return moved, True
+
+    async def _resolve_images(
+        self, image_ids: list[str], authorization: str
+    ) -> list[AgentMessageImage]:
+        """把本轮 imageIds 抓成元数据快照。
+
+        每轮最多 4 张（请求体已限制），所以这里是 ≤4 次串行调用，
+        换来的是「读历史消息零额外请求」，比每次 GET 会话详情再回查划算得多。
+        任何单张失败都只降级成「只有 id」，不影响 run。
+        """
+        refs: list[AgentMessageImage] = []
+        for image_id in image_ids:
+            try:
+                detail = await self._client.get_image_detail(image_id, authorization)
+            except Exception as exc:  # noqa: BLE001 - 元数据缺失不该阻断 run
+                logger.warning("读取参考图元数据失败 id=%s: %s", image_id, exc)
+                detail = None
+            refs.append(_image_ref(image_id, detail))
+        return refs
 
     async def approve(
         self,

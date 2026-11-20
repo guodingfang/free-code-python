@@ -39,6 +39,8 @@ class AgentRun(BaseModel):
     goal: str
     page_id: str | None = None
     base_version: int | None = None
+    # 本轮带过的参考图 id。前端「查看这一轮结果」时可据此显示当轮配图。
+    image_ids: list[str] = Field(default_factory=list)
     status: str
     steps: list[AgentStep] = Field(default_factory=list)
     result: dict[str, Any] | None = None
@@ -129,6 +131,30 @@ class AgentConversationDeleteRequest(BaseModel):
     id: str = Field(min_length=1)
 
 
+class AgentMessageImage(BaseModel):
+    """会话消息里附带的一张参考图（元数据快照，不含二进制）。
+
+    形状刻意与 free-ai 的 ``AiImageVO`` 完全一致（camelCase），
+    前端可以复用同一个 TS 类型同时接 ``/api/ai/images/detail`` 与本字段。
+
+    存快照而不是读时回查：图片本身 7 天 TTL 后会被清掉，
+    快照留着 filename / expiresAt 才能渲染「已过期：uimock.png」而不是一片空白。
+
+    用 ``serialization_alias`` 而不是 ``alias``：字段名保持 snake_case，
+    Python 侧构造与 Redis 往返都按字段名走（``model_dump_json`` 默认不用别名），
+    只有对外的 ``model_dump(by_alias=True)`` 才输出驼峰。这样 mypy strict
+    不会因为别名校验而认为构造参数是 ``imageId``。
+    """
+
+    image_id: str = Field(serialization_alias="imageId")
+    filename: str | None = None
+    content_type: str | None = Field(default=None, serialization_alias="contentType")
+    size: int | None = None
+    width: int | None = None
+    height: int | None = None
+    expires_at: str | None = Field(default=None, serialization_alias="expiresAt")
+
+
 class AgentMessage(BaseModel):
     id: str
     conversation_id: str
@@ -148,6 +174,9 @@ class AgentMessage(BaseModel):
     # 且 conversation_store 用 model_dump_json() 落 Redis、model_validate() 读回，
     # 加 alias 会让读写两端的字段名对不上（构造时被当未知字段丢弃）。
     image_ids: list[str] = Field(default_factory=list)
+    # 给前端渲染用的元数据快照（id + 文件名 + 尺寸 + 过期时间）。
+    # 与上面的 image_ids 并存：image_ids 是内部去重依据，images 是展示依据。
+    images: list[AgentMessageImage] = Field(default_factory=list)
 
 
 class AgentConversationDetail(BaseModel):

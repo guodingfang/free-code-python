@@ -345,7 +345,10 @@ async def get_conversation(
         detail = await AgentService.get_conversation(
             conversation_id, _require_user_id(x_user_id, authorization)
         )
-        return ok(detail.model_dump())
+        # by_alias：messages[].images 里的 imageId / expiresAt 要与 free-ai 的
+        # AiImageVO 保持一致（前端复用同一个 TS 类型）。其余字段没有
+        # serialization_alias，输出不受影响。
+        return ok(detail.model_dump(by_alias=True))
     except LookupError as exc:
         raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc)) from exc
 

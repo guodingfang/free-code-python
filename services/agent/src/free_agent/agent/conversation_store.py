@@ -6,7 +6,12 @@ from typing import Any
 
 import redis.asyncio as redis
 
-from free_agent.agent.models import AgentConversation, AgentConversationGroup, AgentMessage
+from free_agent.agent.models import (
+    AgentConversation,
+    AgentConversationGroup,
+    AgentMessage,
+    AgentMessageImage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +219,7 @@ class ConversationStore:
         summary: dict[str, Any] | None = None,
         run_status: str | None = None,
         image_ids: list[str] | None = None,
+        images: list[AgentMessageImage] | None = None,
     ) -> AgentMessage:
         message = AgentMessage(
             id=str(uuid.uuid4()),
@@ -226,6 +232,7 @@ class ConversationStore:
             summary=summary,
             run_status=run_status,
             image_ids=list(image_ids or []),
+            images=list(images or []),
         )
         await self.add_message(message)
         conversation = await self.get(conversation_id)
