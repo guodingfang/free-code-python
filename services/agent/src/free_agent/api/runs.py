@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import base64
 import json
 import uuid
@@ -11,8 +11,16 @@ from sse_starlette.sse import EventSourceResponse
 
 from free_agent.agent.approve import AgentApproveRequest
 from free_agent.agent.models import (
+    AgentConversationArchiveRequest,
     AgentConversationCreateRequest,
+    AgentConversationDeleteRequest,
+    AgentConversationGroupCreateRequest,
+    AgentConversationGroupDeleteRequest,
+    AgentConversationGroupReorderRequest,
+    AgentConversationGroupUpdateRequest,
     AgentConversationListRequest,
+    AgentConversationMoveRequest,
+    AgentConversationRenameRequest,
     AgentRun,
     AgentRunListRequest,
     AgentRunRequest,
@@ -145,7 +153,11 @@ async def list_conversations(
     if not authorization:
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
     rows, total = await AgentService.list_conversations(
-        _require_user_id(x_user_id, authorization), request.page, request.page_size
+        _require_user_id(x_user_id, authorization),
+        request.page,
+        request.page_size,
+        group_id=request.group_id,
+        include_archived=request.include_archived,
     )
     return ok(
         {
@@ -155,6 +167,170 @@ async def list_conversations(
             "pageSize": request.page_size,
         }
     )
+
+
+def _conversation_error(exc: LookupError) -> AgentApiError:
+    """不存在与越权使用同一句话：不让调用方据此枚举别人的会话/分组 id。"""
+    return AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc))
+
+
+def _bad_request(exc: ValueError) -> AgentApiError:
+    return AgentApiError(status.HTTP_400_BAD_REQUEST, 1001, str(exc))
+
+
+@router.post("/conversations/rename")
+async def rename_conversation(
+    request: AgentConversationRenameRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        updated = await AgentService.rename_conversation(
+            request.id, _require_user_id(x_user_id, authorization), request.title
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    return ok(updated.model_dump())
+
+
+@router.post("/conversations/archive")
+async def archive_conversation(
+    request: AgentConversationArchiveRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        updated = await AgentService.archive_conversation(
+            request.id, _require_user_id(x_user_id, authorization), request.archived
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    return ok(updated.model_dump())
+
+
+@router.post("/conversations/move")
+async def move_conversation(
+    request: AgentConversationMoveRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        updated = await AgentService.move_conversation(
+            request.id, _require_user_id(x_user_id, authorization), request.group_id
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    return ok(updated.model_dump())
+
+
+@router.post("/conversations/delete")
+async def delete_conversation(
+    request: AgentConversationDeleteRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        deleted = await AgentService.delete_conversation(
+            request.id, _require_user_id(x_user_id, authorization)
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    return ok({"id": deleted.id, "deleted": True})
+
+
+# ---------------------------------------------------------------- 会话分组
+#
+# 路由前缀刻意用 /conversation-groups 而不是 /conversations/groups：
+# 后者会与 GET /conversations/{conversation_id} 的路径变量产生歧义。
+
+
+@router.post("/conversation-groups/create")
+async def create_conversation_group(
+    request: AgentConversationGroupCreateRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        group = await AgentService.create_group(
+            _require_user_id(x_user_id, authorization), request.name
+        )
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    return ok(group.model_dump())
+
+
+@router.post("/conversation-groups/list")
+async def list_conversation_groups(
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    groups = await AgentService.list_groups(_require_user_id(x_user_id, authorization))
+    return ok({"list": [group.model_dump() for group in groups], "total": len(groups)})
+
+
+@router.post("/conversation-groups/update")
+async def update_conversation_group(
+    request: AgentConversationGroupUpdateRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        group = await AgentService.rename_group(
+            request.id, _require_user_id(x_user_id, authorization), request.name
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    except ValueError as exc:
+        raise _bad_request(exc) from exc
+    return ok(group.model_dump())
+
+
+@router.post("/conversation-groups/reorder")
+async def reorder_conversation_groups(
+    request: AgentConversationGroupReorderRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        groups = await AgentService.reorder_groups(
+            _require_user_id(x_user_id, authorization), request.ids
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    return ok({"list": [group.model_dump() for group in groups], "total": len(groups)})
+
+
+@router.post("/conversation-groups/delete")
+async def delete_conversation_group(
+    request: AgentConversationGroupDeleteRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+) -> dict[str, Any]:
+    if not authorization:
+        raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
+    try:
+        moved, _ = await AgentService.delete_group(
+            request.id, _require_user_id(x_user_id, authorization)
+        )
+    except LookupError as exc:
+        raise _conversation_error(exc) from exc
+    return ok({"id": request.id, "deleted": True, "movedConversationIds": [c.id for c in moved]})
 
 
 @router.get("/conversations/{conversation_id}")

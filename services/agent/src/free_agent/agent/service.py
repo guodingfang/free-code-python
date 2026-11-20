@@ -11,6 +11,7 @@ from free_agent.agent.graph import AgentGraph, AgentState
 from free_agent.agent.models import (
     AgentConversation,
     AgentConversationDetail,
+    AgentConversationGroup,
     AgentMessage,
     AgentRun,
     AgentRunRequest,
@@ -26,7 +27,6 @@ from free_agent.clients.llm import LlmClient
 logger = logging.getLogger(__name__)
 
 STALE_RUN_SECONDS = 10 * 60
-
 
 # 历史里最多回放多少条消息（与 graph 的 history 截断无关，这里只决定取多少条喂给摘要）
 HISTORY_WINDOW = 10
@@ -329,9 +329,106 @@ class AgentService:
 
     @staticmethod
     async def list_conversations(
-        user_id: str, page: int = 1, page_size: int = 20
+        user_id: str,
+        page: int = 1,
+        page_size: int = 20,
+        group_id: str | None = None,
+        include_archived: bool = False,
     ) -> tuple[list[AgentConversation], int]:
-        return await conversation_store.list_conversations(user_id, page, page_size)
+        return await conversation_store.list_conversations(
+            user_id, page, page_size, group_id=group_id, include_archived=include_archived
+        )
+
+    # ------------------------------------------------------------ 会话整理
+    #
+    # 所有权校验统一走 _owned_conversation：不存在与越权都返回同一句，
+    # 避免调用方据此枚举别人的会话 id。
+
+    @staticmethod
+    async def _owned_conversation(
+        conversation_id: str, user_id: str
+    ) -> AgentConversation:
+        conversation = await conversation_store.get(conversation_id)
+        if conversation is None or (user_id and conversation.user_id != user_id):
+            raise LookupError("conversation not found")
+        return conversation
+
+    @staticmethod
+    async def rename_conversation(
+        conversation_id: str, user_id: str, title: str
+    ) -> AgentConversation:
+        await AgentService._owned_conversation(conversation_id, user_id)
+        renamed = await conversation_store.rename(conversation_id, title.strip())
+        if renamed is None:
+            raise LookupError("conversation not found")
+        return renamed
+
+    @staticmethod
+    async def archive_conversation(
+        conversation_id: str, user_id: str, archived: bool
+    ) -> AgentConversation:
+        await AgentService._owned_conversation(conversation_id, user_id)
+        updated = await conversation_store.archive(conversation_id, archived)
+        if updated is None:
+            raise LookupError("conversation not found")
+        return updated
+
+    @staticmethod
+    async def move_conversation(
+        conversation_id: str, user_id: str, group_id: str | None
+    ) -> AgentConversation:
+        await AgentService._owned_conversation(conversation_id, user_id)
+        if group_id is not None:
+            group = await conversation_store.get_group(group_id, user_id)
+            if group is None:
+                raise LookupError("group not found")
+        moved = await conversation_store.move(conversation_id, group_id)
+        if moved is None:
+            raise LookupError("conversation not found")
+        return moved
+
+    @staticmethod
+    async def delete_conversation(conversation_id: str, user_id: str) -> AgentConversation:
+        # 用 include_deleted=True 读：重复删除要幂等成功，而不是第二次变成 404。
+        conversation = await conversation_store.get(conversation_id, include_deleted=True)
+        if conversation is None or (user_id and conversation.user_id != user_id):
+            raise LookupError("conversation not found")
+        deleted = await conversation_store.soft_delete(conversation_id)
+        if deleted is None:
+            raise LookupError("conversation not found")
+        return deleted
+
+    # -------------------------------------------------------------- 分组
+
+    @staticmethod
+    async def create_group(user_id: str, name: str) -> AgentConversationGroup:
+        return await conversation_store.create_group(user_id, name.strip())
+
+    @staticmethod
+    async def list_groups(user_id: str) -> list[AgentConversationGroup]:
+        return await conversation_store.list_groups(user_id)
+
+    @staticmethod
+    async def rename_group(
+        group_id: str, user_id: str, name: str
+    ) -> AgentConversationGroup:
+        group = await conversation_store.rename_group(group_id, user_id, name.strip())
+        if group is None:
+            raise LookupError("group not found")
+        return group
+
+    @staticmethod
+    async def reorder_groups(
+        user_id: str, ids: list[str]
+    ) -> list[AgentConversationGroup]:
+        return await conversation_store.reorder_groups(user_id, ids)
+
+    @staticmethod
+    async def delete_group(
+        group_id: str, user_id: str
+    ) -> tuple[list[AgentConversation], bool]:
+        moved = await conversation_store.delete_group(group_id, user_id)
+        return moved, True
 
     async def approve(
         self,

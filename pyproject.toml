@@ -21,6 +21,6 @@ testpaths = ["services/agent/tests", "services/ocr/tests"]
 pythonpath = ["services/agent/src", "services/ocr/src"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 mypy_path = "services/agent/src:services/ocr/src"

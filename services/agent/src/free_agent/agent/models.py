@@ -18,7 +18,6 @@ class AgentRunRequest(BaseModel):
     # 参考图 id（先调 free-ai 的 /api/ai/images/upload 获取）。
     # Agent 只透传 id，不接触图片字节；ReAct 决策 LLM 也不带图。
     image_ids: list[str] = Field(default_factory=list, alias="imageIds", max_length=4)
-
     # 默认跳过「本会话已成功用过的参考图」：反复调整时每轮重发图片会成倍烧 token，
     # 而上一轮产出的 schema 已经在上下文里，图的信息不必重复付一次钱。
     # 需要强制重发（例如要求「完全按截图重新生成」）时置 true。
@@ -67,6 +66,67 @@ class AgentConversation(BaseModel):
     last_run_id: str | None = None
     created_at: str
     updated_at: str
+    # 归档与软删都只打标记：Redis 里本来就带 30 天 TTL，标记让用户可整理列表，
+    # 又不至于一次误点丢掉整段对话。
+    archived: bool = False
+    deleted: bool = False
+    deleted_at: str | None = None
+    # 一级分组（独立实体，见 AgentConversationGroup）；None 表示未分组。
+    group_id: str | None = None
+
+
+class AgentConversationGroup(BaseModel):
+    """会话分组。用户私有，一级、无嵌套。"""
+
+    id: str
+    user_id: str
+    name: str
+    # 升序，决定左栏分组顺序；由 reorder 整体重写。
+    sort_order: int = 0
+    created_at: str
+    updated_at: str
+
+
+class AgentConversationGroupCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=50)
+
+
+class AgentConversationGroupUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=50)
+
+
+class AgentConversationGroupReorderRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class AgentConversationGroupDeleteRequest(BaseModel):
+    id: str = Field(min_length=1)
+
+
+class AgentConversationRenameRequest(BaseModel):
+    id: str = Field(min_length=1)
+    title: str = Field(min_length=1, max_length=200)
+
+
+class AgentConversationArchiveRequest(BaseModel):
+    id: str = Field(min_length=1)
+    # 显式给值而不是「切换」：重放同一个请求结果一致，不会因为重复点击反复翻转。
+    archived: bool = True
+
+
+class AgentConversationMoveRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str = Field(min_length=1)
+    # 允许显式 null（移回未分组）；与「字段缺省」不做区分，都表示移回未分组。
+    group_id: str | None = Field(default=None, alias="groupId")
+
+
+class AgentConversationDeleteRequest(BaseModel):
+    id: str = Field(min_length=1)
 
 
 class AgentMessage(BaseModel):
@@ -108,3 +168,7 @@ class AgentConversationListRequest(BaseModel):
 
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100, alias="pageSize")
+    # 只取某个分组；缺省表示全部（含未分组）。
+    group_id: str | None = Field(default=None, alias="groupId")
+    # 归档会话默认不出现在列表里，需要时显式打开。
+    include_archived: bool = Field(default=False, alias="includeArchived")
