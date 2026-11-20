@@ -124,6 +124,7 @@ class ConversationStore:
         kind: str | None = None,
         summary: dict[str, Any] | None = None,
         run_status: str | None = None,
+        image_ids: list[str] | None = None,
     ) -> AgentMessage:
         message = AgentMessage(
             id=str(uuid.uuid4()),
@@ -135,6 +136,7 @@ class ConversationStore:
             kind=kind,
             summary=summary,
             run_status=run_status,
+            image_ids=list(image_ids or []),
         )
         await self.add_message(message)
         conversation = await self.get(conversation_id)

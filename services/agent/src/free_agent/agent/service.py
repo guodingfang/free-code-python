@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from free_agent.agent.graph import AgentGraph, AgentState
 from free_agent.agent.models import (
     AgentConversation,
     AgentConversationDetail,
+    AgentMessage,
     AgentRun,
     AgentRunRequest,
     AgentStep,
@@ -21,7 +23,61 @@ from free_agent.agent.store import run_store
 from free_agent.clients.java import JavaToolClient
 from free_agent.clients.llm import LlmClient
 
+logger = logging.getLogger(__name__)
+
 STALE_RUN_SECONDS = 10 * 60
+
+
+# 历史里最多回放多少条消息（与 graph 的 history 截断无关，这里只决定取多少条喂给摘要）
+HISTORY_WINDOW = 10
+
+
+def _history_line(message: AgentMessage) -> str:
+    """把一条历史消息压成一行。
+
+    带过参考图的轮次追加标记：历史本身是纯文本，不给标记的话，后续调整轮
+    （默认不再重发图片）模型就不知道"有截图可依"。
+    """
+    marker = " [附带参考图]" if message.image_ids else ""
+    return f"{message.role}: {message.content}{marker}"
+
+
+def _already_seen_images(messages: list[AgentMessage]) -> set[str]:
+    """本会话里**已成功用过**的参考图 id。
+
+    只算成功的轮次：失败的 run 没把图用起来（比如上游超时），重试时还得把图给它，
+    否则模型会拿着一句"按截图改"却没有图。
+    """
+    succeeded_runs = {
+        message.run_id
+        for message in messages
+        if message.role == "assistant" and message.run_status == "succeeded"
+    }
+    seen: set[str] = set()
+    for message in messages:
+        if message.role == "user" and message.run_id in succeeded_runs:
+            seen.update(message.image_ids)
+    return seen
+
+
+def _images_to_send(request: AgentRunRequest, already_seen: set[str]) -> list[str]:
+    """这一轮真正要发给 Java 的图片 id。
+
+    默认跳过已成功用过的图（反复调整时省 token）；``resendImages=true`` 时全发。
+    """
+    if not request.image_ids:
+        return []
+    if request.resend_images:
+        return list(request.image_ids)
+    skipped = [item for item in request.image_ids if item in already_seen]
+    if skipped:
+        logger.info(
+            "跳过重复参考图 conversation=%s skipped=%d/%d",
+            request.conversation_id,
+            len(skipped),
+            len(request.image_ids),
+        )
+    return [item for item in request.image_ids if item not in already_seen]
 
 
 class AgentService:
@@ -122,6 +178,7 @@ class AgentService:
     ) -> AsyncGenerator[AgentRun, None]:
         conversation: AgentConversation | None = None
         history = ""
+        already_seen: set[str] = set()
         base_schema: dict[str, Any] | None = (
             normalize_dotted_keys(request.page_schema) if request.page_schema else None
         )
@@ -134,8 +191,9 @@ class AgentService:
             page_id = page_id or conversation.page_id
             messages = await conversation_store.messages(conversation.id)
             history = "\n".join(
-                f"{message.role}: {message.content}" for message in messages[-10:]
+                _history_line(message) for message in messages[-HISTORY_WINDOW:]
             )
+            already_seen = _already_seen_images(messages)
             if conversation.last_run_id:
                 previous = await run_store.get(conversation.last_run_id)
                 if previous is not None:
@@ -158,10 +216,14 @@ class AgentService:
             created_at=datetime.now(UTC).isoformat(),
         )
         if conversation is not None:
+            # 记录**完整**的 imageIds（不是本轮实际发送的子集），
+            # 下一轮据此判断"这张图已经成功用过了"
             await conversation_store.append(
-                conversation.id, run.id, "user", request.goal
+                conversation.id, run.id, "user", request.goal,
+                image_ids=request.image_ids,
             )
         await run_store.save(run)
+        images_to_send = _images_to_send(request, already_seen)
         try:
             yield run.model_copy(deep=True)
             async for state in self._graph.stream(
@@ -171,7 +233,7 @@ class AgentService:
                 history=history,
                 base_schema=base_schema,
                 mode=request.mode,
-                image_ids=request.image_ids,
+                image_ids=images_to_send,
             ):
                 run.steps = [AgentStep(**step) for step in state.get("steps", [])]
                 run.result = self._build_result(state)
