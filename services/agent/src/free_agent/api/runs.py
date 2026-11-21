@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
@@ -33,6 +34,8 @@ from free_agent.api.envelope import AgentApiError, fail_data, ok
 from free_agent.clients.java import JavaToolClient
 from free_agent.clients.llm import LlmClient
 from free_agent.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 
@@ -98,7 +101,7 @@ async def _owned_run(run_id: str, user_id: str) -> AgentRun:
         )
     run = await AgentService.get(run_id)
     if run is None or run.user_id != user_id:
-        raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, "run not found")
+        raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, "运行记录不存在")
     return run
 
 
@@ -170,8 +173,15 @@ async def list_conversations(
 
 
 def _conversation_error(exc: LookupError) -> AgentApiError:
-    """不存在与越权使用同一句话：不让调用方据此枚举别人的会话/分组 id。"""
-    return AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc))
+    """不存在与越权使用同一句话：不让调用方据此枚举别人的会话/分组 id。
+
+    这里刻意**不**透传 ``str(exc)``：内部的 LookupError 分
+    ``conversation not found`` / ``group not found`` 两种，透传会泄露
+    「这个 id 是会话还是分组、到底存不存在」，正是上面要防的枚举。
+    同时统一成中文，避免英文文案直接弹到中文界面上。
+    """
+    logger.debug("Agent 资源查找失败: %s", exc)
+    return AgentApiError(status.HTTP_404_NOT_FOUND, 1100, "会话或分组不存在，或无权访问")
 
 
 def _bad_request(exc: ValueError) -> AgentApiError:
@@ -500,8 +510,8 @@ async def stream_run(
         raise AgentApiError(status.HTTP_401_UNAUTHORIZED, 1002, "缺少 Authorization")
 
     user_id = _require_user_id(x_user_id, authorization)
-    # 并发闸门放在返回 EventSourceResponse 之前：超限走普通 JSON 429，
-    # 前端不必先解析 SSE 才知道被拒。
+    # 并发闸门放在返回 EventSourceResponse 之前：超限走普通 JSON（HTTP 200 + code 1200），
+    # 前端不必先解析 SSE 才知道被拒。按平台约定不返回 HTTP 429。
     try:
         slot = await run_limiter.acquire(user_id)
     except Exception:

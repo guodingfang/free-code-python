@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import logging
 import time
 import uuid
@@ -57,7 +57,7 @@ class RunLimiter:
     """单用户并发 Agent 任务上限。
 
     Redis 是首选实现（多副本共享）；未配置或运行期出错时退化为进程内计数，
-    保证单实例仍然有上限，而不是彻底放开。超过上限直接返回 429 + 1200，不排队：
+    保证单实例仍然有上限，而不是彻底放开。超过上限直接返回 code 1200，不排队：
     一个 run 往往持续数分钟，排队只会让用户干等。
     """
 
