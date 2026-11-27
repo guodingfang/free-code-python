@@ -6,7 +6,7 @@ from langgraph.graph import END, START, StateGraph
 
 from free_agent.agent.diff import build_schema_diff
 from free_agent.agent.schema import normalize_dotted_keys, top_block_names
-from free_agent.clients.java import JavaToolClient, JavaToolError
+from free_agent.clients.java import JavaToolClient, JavaToolError, trace_scope
 from free_agent.clients.llm import LlmClient
 
 
@@ -14,6 +14,9 @@ class AgentState(TypedDict, total=False):
     goal: str
     page_id: str | None
     authorization: str
+    # 本轮运行的 id（= AgentRun.id）。作为 X-Trace-Id 透传给 free-ai：
+    # 前端只拿得到这个值，靠它才能把「用户采没采用」挂回那次生成的质量指标。
+    run_id: str
     history: str
     base_schema: dict[str, Any] | None
     mode: str
@@ -148,27 +151,34 @@ class AgentGraph:
         base_schema: dict[str, Any] | None = None,
         mode: str = "auto",
         image_ids: list[str] | None = None,
+        run_id: str = "",
     ) -> AsyncIterator[AgentState]:
-        async for state in self._graph.astream(
-            {
-                "goal": goal,
-                "page_id": page_id,
-                "authorization": authorization,
-                "history": history,
-                "base_schema": base_schema,
-                "mode": mode,
-                "image_ids": list(image_ids or ()),
-                "steps": [],
-                "observations": [],
-                "result": None,
-                "iteration": 0,
-                "max_iterations": self._max_iterations,
-                "final_answer": None,
-                "error": None,
-            },
-            stream_mode="values",
-        ):
-            yield cast(AgentState, state)
+        # 追踪 id 用 ContextVar 而不是逐层传参：它是**每次运行的上下文**，
+        # 和 free-ai 侧的 ThreadLocal（TraceContext）是同一个设计。
+        # 并发跑多个 run 时 ContextVar 按 task 隔离，挂在 client 实例上会串。
+        with trace_scope(run_id):
+            async for state in self._graph.astream(
+                {
+                    "goal": goal,
+                    "page_id": page_id,
+                    "authorization": authorization,
+                    "run_id": run_id,
+                    "history": history,
+                    "base_schema": base_schema,
+                    "mode": mode,
+                    "image_ids": list(image_ids or ()),
+                    "steps": [],
+                    "observations": [],
+                    "result": None,
+                    "iteration": 0,
+                    "max_iterations": self._max_iterations,
+                    "final_answer": None,
+                    "error": None,
+                },
+                stream_mode="values",
+            ):
+                yield cast(AgentState, state)
+
     def _build(self) -> Any:
         graph = StateGraph(AgentState)
         graph.add_node("reason", self._reason)

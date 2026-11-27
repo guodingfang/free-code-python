@@ -32,3 +32,7 @@ services/ocr/scripts/_sample.jpg
 
 # pytest 临时目录（偶尔落在仓库根）
 /pytest-of-*/
+
+# 本地跑评测 / 手工联调留下的产物与运行日志（不含任何源码）
+.agent-eval/
+logs/

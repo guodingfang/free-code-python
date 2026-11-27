@@ -1,12 +1,58 @@
+import os
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _repo_root() -> Path | None:
+    """仓库根（含 pyproject.toml 与 services/ 的那一层）；非源码运行时返回 None。"""
+    # config.py → free_agent → src → agent → services → free-code-python
+    here = Path(__file__).resolve()
+    parents = here.parents
+    if len(parents) <= 4:
+        return None
+    candidate = parents[4]
+    if (candidate / "pyproject.toml").is_file() and (candidate / "services").is_dir():
+        return candidate
+    return None
+
+
+def _env_files() -> tuple[Path, ...]:
+    """`.env` 候选路径，按优先级从低到高排列（后者覆盖前者）。
+
+    默认的 `env_file=".env"` 是相对**当前工作目录**解析的：从 `services/agent`
+    启动时读不到仓库根的 `.env`，`java_base_url` 会静默回落到
+    `http://free-gateway:8080`（Docker 服务名），在宿主机上必然
+    `getaddrinfo failed`。这里把仓库根锚定为候选，工作目录不再影响结果。
+    """
+    candidates: list[Path] = []
+    explicit = os.environ.get("FREE_AGENT_ENV_FILE")
+    if explicit:
+        candidates.append(Path(explicit))
+    root = _repo_root()
+    if root is not None:
+        candidates.append(root / ".env")  # 仓库根：本地开发的主配置
+    candidates.append(Path.cwd() / ".env")  # 服务目录：允许就近覆盖
+    # 去重但保持顺序
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in candidates:
+        resolved = path.expanduser().resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return tuple(unique)
 
 
 class Settings(BaseSettings):
     """Agent service settings. Secrets must come from env, never from repo."""
 
-    model_config = SettingsConfigDict(env_prefix="FREE_AGENT_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="FREE_AGENT_",
+        env_file=_env_files(),
+        extra="ignore",
+    )
 
     app_name: str = "free-agent"
     app_port: int = 8085

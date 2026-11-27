@@ -1,7 +1,43 @@
+import contextlib
+import contextvars
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
+
+# 上游追踪头：把「一次 Agent 运行」与「free-ai 的若干次生成」对应起来。
+#
+# 为什么必须有：编辑器里的 AI 助手只拿得到 Agent 的 runId，拿不到 free-ai 的
+# assistantMessageId。没有这根线，「用户到底采不采用这次生成」就永远挂不回
+# free-ai 的质量指标 —— 而采用率是唯一能回答"生成质量行不行"的信号。
+#
+# free-ai 侧（UserContextInterceptor → TraceContext）把它写进
+# ai_gen_metrics.traceId；前端上报采用时回传同一个 runId 即可精确命中。
+TRACE_HEADER = "X-Trace-Id"
+
+# 为什么用 ContextVar 而不是给每个方法加 trace_id 参数：
+#   1. 追踪 id 是**每次运行的上下文**，不是每次调用的入参——和 free-ai 侧用
+#      ThreadLocal（TraceContext）是同一个设计，两侧对齐才好理解；
+#   2. 并发跑多个 run 时，ContextVar 天然按 task 隔离；挂在 client 实例上会串。
+#   3. 方法签名不动，任何调用方（含测试替身）都不用跟着改。
+_TRACE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "free_agent_trace_id", default=None
+)
+
+
+@contextlib.contextmanager
+def trace_scope(run_id: str | None) -> Iterator[None]:
+    """在本次运行期间设置追踪 id；退出时恢复原值（支持嵌套）。"""
+    token = _TRACE_ID.set(run_id or None)
+    try:
+        yield
+    finally:
+        _TRACE_ID.reset(token)
+
+
+def current_trace_id() -> str | None:
+    return _TRACE_ID.get()
 
 
 class JavaToolError(RuntimeError):
@@ -127,7 +163,7 @@ class JavaToolClient:
             payload["message"] = message
         if image_ids:
             payload["imageIds"] = list(image_ids)
-        headers = {"Authorization": authorization, "Content-Type": "application/json"}
+        headers = self._sse_headers(authorization)
         async with self._client.stream(
             "POST",
             "/api/ai/page/generate",
@@ -174,7 +210,7 @@ class JavaToolClient:
             payload["pageId"] = page_id
         if image_ids:
             payload["imageIds"] = list(image_ids)
-        headers = {"Authorization": authorization, "Content-Type": "application/json"}
+        headers = self._sse_headers(authorization)
         async with self._client.stream(
             "POST",
             "/api/ai/chat/stream",
@@ -264,6 +300,18 @@ class JavaToolClient:
     async def _get(self, path: str, params: dict[str, Any], authorization: str) -> Any:
         return await self._request("GET", path, authorization, params=params)
 
+    @staticmethod
+    def _sse_headers(authorization: str) -> dict[str, str]:
+        """SSE 请求头；追踪 id 为空时**不发**这个头，而不是发空值。
+
+        发空值会在 free-ai 日志里刷出一堆 `X-Trace-Id:` 空行，排查时误导人。
+        """
+        headers = {"Authorization": authorization, "Content-Type": "application/json"}
+        trace_id = current_trace_id()
+        if trace_id:
+            headers[TRACE_HEADER] = trace_id
+        return headers
+
     async def _request(
         self,
         method: str,
@@ -275,6 +323,9 @@ class JavaToolClient:
             raise JavaToolError(1002, "缺少 Authorization")
         timeout_seconds = kwargs.pop("timeout_seconds", None)
         headers = {"Authorization": authorization}
+        trace_id = current_trace_id()
+        if trace_id:
+            headers[TRACE_HEADER] = trace_id
         # Name the call in every error: "5000: Java 工具调用失败" alone gave no way to
         # tell which downstream service misbehaved.
         where = f"{method} {path}"
