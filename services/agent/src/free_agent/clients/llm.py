@@ -15,6 +15,7 @@ SYSTEM_PROMPT = """你是页面构建 Agent 的决策器：根据用户目标和
 - confirm_plan：确认已有规划。生成页面前必须先确认。
 - generate_page：按已确认规划生成整页 PageSchema。仅当用户需要一个可用页面时使用。
 - modify_page：在当前页面上做局部修改（改样式/文字、增删组件）。需要已有页面 Schema。
+- repair_page：页面生成出来后没过结构校验时，按校验错误修一遍。只在校验失败时用，一次即可。
 - final：结束。信息已足够、或已产出结果时使用。
 
 判断原则：
@@ -42,6 +43,7 @@ class LlmClient:
         "confirm_plan",
         "generate_page",
         "modify_page",
+        "repair_page",
         "final",
     }
 
@@ -63,25 +65,33 @@ class LlmClient:
         return bool(self._base_url and self._model)
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]], history: str = ""
+        self,
+        goal: str,
+        observations: list[dict[str, Any]],
+        history: str = "",
+        lessons: list[str] | None = None,
     ) -> dict[str, str] | None:
         if not self.enabled:
             return None
+        content = (
+            f"目标：{goal}\n"
+            f"历史：{history[:4000]}\n"
+            f"已执行：{_observed_tools(observations)}\n"
+            f"已观察：{json.dumps(observations, ensure_ascii=False)[:6000]}"
+        )
+        # 学到的动作规则：只在有内容时追加，**没有时消息与之前逐字节一致**。
+        # 位置放在最后、紧贴输出，模型对它的服从度最高；
+        # 标题里写明"不是新需求"，否则模型会去"实现"这些约束而不是遵守它们。
+        if lessons:
+            content += "\n\n[本平台历史踩坑（动作选择约定，必须遵守；不是新的用户需求）]\n"
+            content += "\n".join(f"- {line}" for line in lessons if line)
         payload = {
             "model": self._model,
             "temperature": 0,
             "max_tokens": 256,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": (
-                        f"目标：{goal}\n"
-                        f"历史：{history[:4000]}\n"
-                        f"已执行：{_observed_tools(observations)}\n"
-                        f"已观察：{json.dumps(observations, ensure_ascii=False)[:6000]}"
-                    ),
-                },
+                {"role": "user", "content": content},
             ],
         }
         headers = {"Content-Type": "application/json"}

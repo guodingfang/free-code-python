@@ -1,4 +1,4 @@
-﻿from typing import Any
+from typing import Any
 
 import pytest
 
@@ -15,7 +15,12 @@ class FakeLlm:
         self.calls = 0
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]], history: str = ""
+        self,
+        goal: str,
+        observations: list[dict[str, Any]],
+        history: str = "",
+        lessons: list[str] | None = None,
+    
     ) -> dict[str, str]:
         assert goal
         self.calls += 1
@@ -26,6 +31,30 @@ class FakeLlm:
 
 class FakeJavaClient:
     last_page_schema: dict[str, Any] | None = None
+
+    async def active_lessons(
+        self, authorization: str, layer: str = "reason"
+    ) -> list[dict[str, Any]]:
+        """默认不给规则：绝大多数用例关心的是图本身的判定顺序，不是注入。"""
+        return []
+
+    async def repair_page(
+        self,
+        page_schema: dict[str, Any],
+        error_summary: str,
+        authorization: str,
+        page_id: str | None = None,
+        timeout_seconds: float = 180.0,
+    ) -> dict[str, Any]:
+        assert authorization == "Bearer user-token"
+        assert page_schema
+        assert error_summary
+        return {
+            "schema": {"elements": [{"id": "root", "type": "PageContainer"}]},
+            "validated": True,
+            "validation": {"errors": [], "warnings": []},
+        }
+
     async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         return {
@@ -210,7 +239,12 @@ class SequenceLlm:
         self.index = 0
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]], history: str = ""
+        self,
+        goal: str,
+        observations: list[dict[str, Any]],
+        history: str = "",
+        lessons: list[str] | None = None,
+    
     ) -> dict[str, str]:
         assert goal
         if self.index >= len(self.actions):
@@ -417,7 +451,11 @@ async def test_repeated_read_tool_is_not_called_twice() -> None:
         AgentRunRequest(goal="有哪些指标"), "Bearer user-token"
     )
 
-    assert [step.tool for step in run.steps] == ["list_metrics"]
+    # 只真正调用一次；模型第二次要同一个工具时被拦下并记为 skipped，随后收尾。
+    # 「记为 skipped」是刻意的：过去这一步被静默丢弃，于是"模型爱重复调同一个工具"
+    # 这个信号在数据里完全看不到，挖规则时也就永远学不到。
+    assert [step.tool for step in run.steps] == ["list_metrics", "list_metrics"]
+    assert [step.status for step in run.steps] == ["succeeded", "skipped"]
 
 @pytest.mark.asyncio
 async def test_conversation_keeps_history_and_follow_up() -> None:
@@ -1055,3 +1093,110 @@ async def test_modify_carries_over_overlays_when_model_drops_them() -> None:
     schema = agent["artifacts"]["schema"]
     assert schema["overlays"] == [overlay], "弹框层必须从基线继承"
     assert schema["styleSetIds"] == ["12", "13"], "页面级样式集必须从基线继承"
+
+class _CapturingLlm:
+    """记录决策消息里收到的规则，用来验证「规则真的进了 ReAct 决策」。"""
+
+    enabled = True
+
+    def __init__(self) -> None:
+        self.seen_lessons: list[list[str]] = []
+
+    async def next_action(
+        self,
+        goal: str,
+        observations: list[dict[str, Any]],
+        history: str = "",
+        lessons: list[str] | None = None,
+    ) -> dict[str, str]:
+        self.seen_lessons.append(list(lessons or []))
+        return {"action": "final", "answer": "完成"}
+
+
+class _LessonClient(FakeJavaClient):
+    async def active_lessons(
+        self, authorization: str, layer: str = "reason"
+    ) -> list[dict[str, Any]]:
+        return [{"id": "l1", "text": "新建页面必须先 confirm_plan 再 generate_page。"}]
+
+
+@pytest.mark.asyncio
+async def test_reason_lessons_reach_the_decision() -> None:
+    """规则必须真的进决策消息：否则「让 ReAct 变聪明」只是句口号。"""
+    llm = _CapturingLlm()
+    service = AgentService(_LessonClient(), llm)  # type: ignore[arg-type]
+    run = await service.run(AgentRunRequest(goal="做个页面"), "Bearer user-token")
+
+    assert run.status == "succeeded"
+    assert llm.seen_lessons, "至少要有一次决策"
+    assert llm.seen_lessons[0] == ["新建页面必须先 confirm_plan 再 generate_page。"]
+
+
+@pytest.mark.asyncio
+async def test_reason_lessons_are_skipped_when_off() -> None:
+    """X-Lessons: off 必须连"取规则"都不做 —— 两臂对照要求两侧完全一致。"""
+    llm = _CapturingLlm()
+    service = AgentService(_LessonClient(), llm)  # type: ignore[arg-type]
+    await service.stream(
+        AgentRunRequest(goal="做个页面"), "Bearer user-token", lesson_mode="off"
+    ).__anext__()
+
+    async for _ in service.stream(
+        AgentRunRequest(goal="做个页面"), "Bearer user-token", lesson_mode="off"
+    ):
+        pass
+    assert all(not seen for seen in llm.seen_lessons)
+
+
+@pytest.mark.asyncio
+async def test_repair_page_runs_once_when_validation_fails() -> None:
+    """校验没过要能自愈一次：过去 generate 完直接 final，错误看到了却没有出口。"""
+
+    class _BrokenThenFixed(FakeJavaClient):
+        repairs = 0
+
+        async def generate_page(
+            self,
+            plan_id: str,
+            authorization: str,
+            page_id: str | None = None,
+            page_schema: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "schema": {"elements": [{"id": "root", "type": "PageContainer"}]},
+                "validated": False,
+                "validation": {
+                    "errors": [{"code": "CHILD_TYPE", "path": "/elementsMap/x", "message": "层级错了"}],
+                    "warnings": [],
+                },
+                "repairRounds": 0,
+                "truncated": False,
+            }
+
+        async def repair_page(
+            self,
+            page_schema: dict[str, Any],
+            error_summary: str,
+            authorization: str,
+            page_id: str | None = None,
+            timeout_seconds: float = 180.0,
+        ) -> dict[str, Any]:
+            _BrokenThenFixed.repairs += 1
+            assert "CHILD_TYPE" in error_summary, "修复要把校验错误带过去"
+            return {
+                "schema": {"elements": [{"id": "root", "type": "PageContainer"}]},
+                "validated": True,
+                "validation": {"errors": [], "warnings": []},
+            }
+
+    # mode=create 走「强制动作」分支：那是最常用的一条路径，必须也能拿到修复机会
+    service = AgentService(_BrokenThenFixed())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="做个页面", mode="create"), "Bearer user-token"
+    )
+
+    assert [step.tool for step in run.steps] == [
+        "plan_page", "confirm_plan", "generate_page", "repair_page",
+    ]
+    assert _BrokenThenFixed.repairs == 1
+    assert run.status == "succeeded"

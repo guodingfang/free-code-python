@@ -501,6 +501,9 @@ async def stream_run(
     request: AgentRunRequest,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None,
+    # 规则注入开关：auto（默认）/ off。整条链路一起关，
+    # 这样「两臂对照」才测的是同一份代码、只差一个开关。
+    x_lessons: Annotated[str | None, Header(alias="X-Lessons")] = None,
     client: JavaToolClient = Depends(_client),  # noqa: B008
     llm: LlmClient = Depends(_llm),  # noqa: B008
 ) -> EventSourceResponse:
@@ -540,7 +543,8 @@ async def stream_run(
             sent = 0
             last: AgentRun | None = None
             async for run in AgentService(client, llm).stream(
-                request, authorization, run_id=run_id, user_id=user_id
+                request, authorization, run_id=run_id, user_id=user_id,
+                lesson_mode="off" if (x_lessons or "").strip().lower() == "off" else "auto",
             ):
                 # 单个 run 可能只有 2~4 个状态；每来一个就续期，TTL 只需覆盖最长的单步耗时
                 await run_limiter.renew(slot)

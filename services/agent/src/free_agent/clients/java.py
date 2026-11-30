@@ -16,6 +16,19 @@ import httpx
 # ai_gen_metrics.traceId；前端上报采用时回传同一个 runId 即可精确命中。
 TRACE_HEADER = "X-Trace-Id"
 
+# 规则注入开关：与 free-ai 的 LessonContext 对齐。
+#
+# 为什么必须从 Agent 传下去，而不是让 free-ai 自己决定：
+# 「同一批题跑开 / 关两臂」要证明的是"规则有没有用"。如果 free-ai 侧自己决定注入，
+# Agent 这一层就无法构造干净的两臂 —— 而 ReAct 的 generate/modify 正是真实流量入口。
+LESSON_HEADER = "X-Lessons"
+
+# 与 trace id 同构：每次运行的上下文，用 ContextVar 按 task 隔离。
+# 挂在 client 实例上会在并发 run 之间串（用户 A 关掉规则不该影响用户 B）。
+_LESSON_MODE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "free_agent_lesson_mode", default=None
+)
+
 # 为什么用 ContextVar 而不是给每个方法加 trace_id 参数：
 #   1. 追踪 id 是**每次运行的上下文**，不是每次调用的入参——和 free-ai 侧用
 #      ThreadLocal（TraceContext）是同一个设计，两侧对齐才好理解；
@@ -38,6 +51,30 @@ def trace_scope(run_id: str | None) -> Iterator[None]:
 
 def current_trace_id() -> str | None:
     return _TRACE_ID.get()
+
+
+@contextlib.contextmanager
+def lesson_scope(mode: str | None) -> Iterator[None]:
+    """在本次运行期间设置规则注入模式；退出时恢复原值（支持嵌套）。"""
+    token = _LESSON_MODE.set(mode or None)
+    try:
+        yield
+    finally:
+        _LESSON_MODE.reset(token)
+
+
+def current_lesson_mode() -> str | None:
+    return _LESSON_MODE.get()
+
+
+def _lesson_header() -> dict[str, str]:
+    """规则开关请求头。
+
+    与 trace id 同样的纪律：没有值时**不发**这个头，而不是发空串 ——
+    空串在 free-ai 侧会被当成"打错的值"而回落成 auto，语义含糊。
+    """
+    mode = current_lesson_mode()
+    return {LESSON_HEADER: mode} if mode else {}
 
 
 class JavaToolError(RuntimeError):
@@ -310,7 +347,83 @@ class JavaToolClient:
         trace_id = current_trace_id()
         if trace_id:
             headers[TRACE_HEADER] = trace_id
+        headers.update(_lesson_header())
         return headers
+
+    async def repair_page(
+        self,
+        page_schema: dict[str, Any],
+        error_summary: str,
+        authorization: str,
+        page_id: str | None = None,
+        timeout_seconds: float = 180.0,
+    ) -> dict[str, Any]:
+        """让 free-ai 修一遍当前 schema（复用既有的 page_repair 场景）。
+
+        为什么走 /api/ai/chat/stream 而不是新开一个端点：page_repair 本来就是
+        一个注册在册的页面场景，prompt、校验、自动修复预算都在那儿。
+        新端点只会多一份要维护的入口，而两者行为必须一致 —— 一旦不一致，
+        评测与线上就会测出不同的东西。
+        """
+        payload: dict[str, Any] = {
+            "scene": "page_repair",
+            "message": "只修复下列校验错误，输出完整 PageSchema：\n" + error_summary,
+            "context": {"pageSchema": page_schema},
+        }
+        if page_id:
+            payload["pageId"] = page_id
+        headers = self._sse_headers(authorization)
+        async with self._client.stream(
+            "POST",
+            "/api/ai/chat/stream",
+            json=payload,
+            headers=headers,
+            timeout=httpx.Timeout(timeout_seconds),
+        ) as response:
+            if response.status_code != 200:
+                body = (await response.aread()).decode("utf-8", errors="replace")
+                raise JavaToolError(5000, f"page/repair HTTP {response.status_code}: {body[:200]}")
+            event = ""
+            data_lines: list[str] = []
+            async for line in response.aiter_lines():
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+                elif not line.strip() and event:
+                    data = self._sse_data(data_lines)
+                    if event == "error":
+                        raise JavaToolError(1200, str(data.get("message", "页面修复失败")))
+                    if event == "done":
+                        result = data.get("result")
+                        return result if isinstance(result, dict) else {"result": result}
+                    event = ""
+                    data_lines = []
+            raise JavaToolError(1200, "page/repair 未返回 done 事件")
+
+    async def active_lessons(
+        self, authorization: str, layer: str = "reason"
+    ) -> list[dict[str, Any]]:
+        """拉取某一层当前生效的规则。
+
+        为什么由 Agent 自己取：ReAct 的决策是一次**独立的** LLM 调用，
+        它根本看不到 free-ai 的 prompt。free-ai 侧注入的是"生成页面"那一步，
+        想让"选哪个动作"也变聪明，规则必须在这里拼进决策消息。
+
+        失败一律返回空列表：规则是增强，不该让整个 run 因为取不到规则而失败。
+        """
+        try:
+            data = await self._get(
+                "/api/ai/quality/lessons/active",
+                {"layer": layer},
+                authorization=authorization,
+            )
+        except (JavaToolError, httpx.HTTPError):
+            return []
+        lessons = data.get("lessons") if isinstance(data, dict) else None
+        if not isinstance(lessons, list):
+            return []
+        return [item for item in lessons if isinstance(item, dict) and item.get("text")]
 
     async def _request(
         self,
@@ -326,6 +439,7 @@ class JavaToolClient:
         trace_id = current_trace_id()
         if trace_id:
             headers[TRACE_HEADER] = trace_id
+        headers.update(_lesson_header())
         # Name the call in every error: "5000: Java 工具调用失败" alone gave no way to
         # tell which downstream service misbehaved.
         where = f"{method} {path}"

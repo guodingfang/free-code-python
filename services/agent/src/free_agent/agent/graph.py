@@ -6,7 +6,7 @@ from langgraph.graph import END, START, StateGraph
 
 from free_agent.agent.diff import build_schema_diff
 from free_agent.agent.schema import normalize_dotted_keys, top_block_names
-from free_agent.clients.java import JavaToolClient, JavaToolError, trace_scope
+from free_agent.clients.java import JavaToolClient, JavaToolError, lesson_scope, trace_scope
 from free_agent.clients.llm import LlmClient
 
 
@@ -30,6 +30,11 @@ class AgentState(TypedDict, total=False):
     observations: list[dict[str, Any]]
     iteration: int
     max_iterations: int
+    # 决策层的规则（来自 free-ai 的 ai_gen_lessons，layer=reason）。
+    # 决策是一次独立 LLM 调用，看不到 free-ai 的 prompt，所以必须在这里带上。
+    lessons: list[str]
+    # 本轮是否已经尝试过修复：修复只做一次，否则"修不好"会变成无限循环。
+    repair_attempted: bool
     final_answer: str | None
     error: str | None
 
@@ -110,7 +115,8 @@ class AgentGraph:
     """
 
     # Every tool is parameterised by the same goal, so a second call cannot return
-    # anything new — it only costs tokens and time. Seen tools are never repeated.
+    # anything new — it only costs tokens and time. Seen tools are never repeated
+    # (enforced in `_advance_phase`, which refuses an action already in observations).
     TOOLS: ClassVar[set[str]] = {
         "get_page",
         "search_knowledge",
@@ -120,15 +126,9 @@ class AgentGraph:
         "confirm_plan",
         "generate_page",
         "modify_page",
-    }
-
-    # Side-effecting actions: repeating them costs tokens and time but cannot add
-    # information, so they run at most once per run.
-    ONE_SHOT: ClassVar[set[str]] = {
-        "plan_page",
-        "confirm_plan",
-        "generate_page",
-        "modify_page",
+        # 修复：生成出来的页面没过校验时，唯一能真正"改好它"的动作。
+        # 没有它，ReAct 只能看着 errorCount 变大然后 final —— 观察到了问题却没有出口。
+        "repair_page",
     }
 
     def __init__(
@@ -152,11 +152,13 @@ class AgentGraph:
         mode: str = "auto",
         image_ids: list[str] | None = None,
         run_id: str = "",
+        lesson_mode: str = "auto",
     ) -> AsyncIterator[AgentState]:
         # 追踪 id 用 ContextVar 而不是逐层传参：它是**每次运行的上下文**，
         # 和 free-ai 侧的 ThreadLocal（TraceContext）是同一个设计。
         # 并发跑多个 run 时 ContextVar 按 task 隔离，挂在 client 实例上会串。
-        with trace_scope(run_id):
+        with trace_scope(run_id), lesson_scope(lesson_mode):
+            lessons = await self._load_lessons(authorization, lesson_mode)
             async for state in self._graph.astream(
                 {
                     "goal": goal,
@@ -172,12 +174,27 @@ class AgentGraph:
                     "result": None,
                     "iteration": 0,
                     "max_iterations": self._max_iterations,
+                    "lessons": lessons,
+                    "repair_attempted": False,
                     "final_answer": None,
                     "error": None,
                 },
                 stream_mode="values",
             ):
                 yield cast(AgentState, state)
+
+    async def _load_lessons(self, authorization: str, lesson_mode: str) -> list[str]:
+        """取决策层规则；关掉或取不到时返回空列表。
+
+        失败静默：规则是增强，不该让整个 run 因为"没取到规则"而失败。
+        """
+        if lesson_mode == "off":
+            return []
+        try:
+            items = await self._client.active_lessons(authorization, layer="reason")
+        except Exception:  # noqa: BLE001 - 增强信息，任何异常都降级
+            return []
+        return [str(item["text"]) for item in items if item.get("text")][:5]
 
     def _build(self) -> Any:
         graph = StateGraph(AgentState)
@@ -227,7 +244,10 @@ class AgentGraph:
 
         if self._llm is not None and self._llm.enabled:
             decision = await self._llm.next_action(
-                state["goal"], state.get("observations", []), state.get("history", "")
+                state["goal"],
+                state.get("observations", []),
+                state.get("history", ""),
+                state.get("lessons", []),
             )
             if decision:
                 action = str(decision.get("action") or "")
@@ -242,21 +262,53 @@ class AgentGraph:
                     if action == "generate_page":
                         update["wants_page"] = True
                     return update
+                # 模型选了一个"现在做不了"的动作（已经做过 / 前置没满足）。
+                # 过去这里是**静默丢弃**：直接掉到兜底分支，steps 里什么也不留。
+                # 后果是这个最重要的信号（模型反复要同一个动作）永远挖不到，
+                # 于是"模型爱重复调 list_metrics"这类问题只能靠人肉看日志发现。
+                skipped = {
+                    "index": len(state.get("steps", [])) + 1,
+                    "tool": action,
+                    "status": "skipped",
+                    "detail": "已执行过或前置未满足",
+                    "latency_ms": 0,
+                }
+                fallback = self._fallback_action(state)
+                return {**fallback, "steps": [*state.get("steps", []), skipped]}
 
         return self._fallback_action(state)
 
     def _page_continuation(self, state: AgentState) -> str | None:
-        """Drive plan → confirm → generate once ``wants_page`` is set."""
+        """Drive plan → confirm → generate (→ repair) once ``wants_page`` is set."""
         if not state.get("wants_page"):
             return None
         tools = {item.get("tool") for item in state.get("observations", [])}
         if "generate_page" in tools:
-            return "final"
+            # auto 模式没有强制动作，走到这里；判断与 _forced_action 共用一处实现。
+            return self._repair_or_final(state)
         if "plan_page" not in tools:
             return "plan_page"
         if "confirm_plan" not in tools:
             return "confirm_plan"
         return "generate_page"
+
+    @staticmethod
+    def _needs_repair(state: AgentState) -> bool:
+        """最近一次生成是否需要修复：校验未通过 / 有错误 / 页面是空壳。"""
+        for item in reversed(state.get("observations", [])):
+            if item.get("tool") not in ("generate_page", "modify_page"):
+                continue
+            result = item.get("result")
+            if not isinstance(result, dict):
+                return False
+            if result.get("validated") is False:
+                return True
+            error_count = result.get("errorCount")
+            if isinstance(error_count, int) and error_count > 0:
+                return True
+            schema = result.get("schema")
+            return not isinstance(schema, dict) or not schema.get("elements")
+        return False
 
     def _forced_action(self, state: AgentState) -> str | None:
         """Only explicit caller intent is forced; nothing is inferred from wording."""
@@ -264,18 +316,39 @@ class AgentGraph:
         mode = state.get("mode", "auto")
 
         if mode == "modify":
-            return "final" if "modify_page" in tools else "modify_page"
+            if "modify_page" in tools:
+                return self._repair_or_final(state)
+            return "modify_page"
 
         if mode == "create":
             if "plan_page" not in tools:
                 return "plan_page"
             if "generate_page" in tools:
-                return "final"
+                return self._repair_or_final(state)
             if "confirm_plan" not in tools:
                 return "confirm_plan"
             return "generate_page"
 
         return None
+
+    @staticmethod
+    def _repair_or_final(state: AgentState) -> str:
+        """生成/修改完了：需要修复且还没修过 → 修一次；否则收尾。
+
+        这条判断放在 `_forced_action` 里，而不是只放在 `_page_continuation`：
+        `mode=create` / `mode=modify` 走的是「强制动作」分支，它在页面续跑分支**之前**
+        被求值；只在后者里加判断，等于这两个模式永远拿不到修复机会 —— 而它们
+        恰恰是调用方最常用的两条路径。
+        """
+        tools = {item.get("tool") for item in state.get("observations", [])}
+        if "repair_page" in tools:
+            return "final"
+        if not AgentGraph._needs_repair(state) or state.get("repair_attempted"):
+            return "final"
+        # 空 schema（没有 elements）不修复：没有可修的正文，让"结果为空"那条
+        # 既有失败路径去兜底。硬修只会把一次真实的"什么都没生成出来"包装成
+        # 一次"修复失败"，反而更难排查。
+        return "repair_page" if AgentGraph._latest_page_schema(state) else "final"
 
     @staticmethod
     def _advance_phase(state: AgentState, action: str) -> str | None:
@@ -429,6 +502,26 @@ class AgentGraph:
                 summarize=lambda data: self._summarize_modify(data, base),
                 retries=1,
             )
+        if action == "repair_page":
+            # 变量名与 modify_page 分支刻意不同：同名变量在 lambda 里闭包捕获，
+            # 二次赋值会让 mypy 把类型重新放宽成 `dict | None`，进而报假错。
+            repair_base = self._latest_page_schema(state)
+            if not isinstance(repair_base, dict):
+                return {"error": "repair_page 缺少当前页面 Schema",
+                        "iteration": state.get("iteration", 0) + 1}
+            summary = self._error_summary(state)
+            outcome = await self._call(
+                state,
+                tool="repair_page",
+                call=lambda: self._client.repair_page(
+                    repair_base, summary, state["authorization"], page_id=state.get("page_id")
+                ),
+                summarize=self._summarize_repair,
+                retries=0,
+            )
+            # 只修一次：置位之后 _page_continuation 会走到 final。
+            # 没有这个标记，"修不好"会变成"生成→修复→再判断需要修复"的死循环。
+            return {**outcome, "repair_attempted": True}
         extra = _image_kwargs(state)
         return await self._call(
             state,
@@ -546,11 +639,19 @@ class AgentGraph:
         base = state.get("base_schema")
         if isinstance(base, dict) and base.get("elements"):
             return base
+        # 依次回退：读到的页面 → 刚生成/刚修改出来的页面。
+        # 「刚生成出来的 schema」必须算数：修复(repiar_page)要修的正是它，
+        # 而全新生成时既没有 base_schema 也没有 get_page 观测 ——
+        # 只看前两者会让"修复"永远报「缺少当前页面 Schema」。
         for item in reversed(state.get("observations", [])):
-            if item.get("tool") == "get_page":
-                result = item.get("result")
-                if isinstance(result, dict) and isinstance(result.get("schema"), dict):
-                    return cast(dict[str, Any], result["schema"])
+            if item.get("tool") not in ("get_page", "generate_page", "modify_page", "repair_page"):
+                continue
+            result = item.get("result")
+            if not isinstance(result, dict):
+                continue
+            schema = result.get("schema")
+            if isinstance(schema, dict) and schema.get("elements"):
+                return cast(dict[str, Any], schema)
         return base if isinstance(base, dict) else None
 
     @staticmethod
@@ -606,6 +707,40 @@ class AgentGraph:
     @staticmethod
     def _summarize_confirm(data: dict[str, Any]) -> dict[str, Any]:
         return {"planId": data.get("planId"), "status": data.get("status")}
+
+    @staticmethod
+    def _error_summary(state: AgentState) -> str:
+        """把最近一次生成的校验错误压成几行，喂给修复场景。
+
+        只取 code / path / message 三个字段：完整 validation 里还有大量
+        对修复无用的元数据，原样传进去只会挤占修复的输入预算。
+        """
+        for item in reversed(state.get("observations", [])):
+            if item.get("tool") not in ("generate_page", "modify_page"):
+                continue
+            result = item.get("result")
+            if not isinstance(result, dict):
+                break
+            validation = result.get("validation")
+            errors = (validation or {}).get("errors") if isinstance(validation, dict) else None
+            if not isinstance(errors, list) or not errors:
+                break
+            lines: list[str] = []
+            for error in errors[:20]:
+                if not isinstance(error, dict):
+                    continue
+                code = error.get("code") or "-"
+                path = error.get("path") or "-"
+                message = error.get("message") or ""
+                lines.append(f"- {code} {path} {message}".rstrip())
+            if lines:
+                return "\n".join(lines)
+        return "- 页面结构校验未通过，请按 PageSchema 规范修正后输出完整页面"
+
+    @staticmethod
+    def _summarize_repair(data: dict[str, Any]) -> dict[str, Any]:
+        """修复结果与生成结果同一套摘要，便于「修好了没有」直接对比。"""
+        return AgentGraph._summarize_generate(data)
 
     @staticmethod
     def _summarize_generate(data: dict[str, Any]) -> dict[str, Any]:

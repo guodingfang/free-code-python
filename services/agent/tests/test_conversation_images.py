@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+
 from free_agent.agent.conversation_store import conversation_store
 from free_agent.agent.models import AgentRunRequest
 from free_agent.agent.service import AgentService
@@ -18,7 +19,11 @@ class _Llm:
     enabled = True
 
     async def next_action(
-        self, goal: str, observations: list[dict[str, Any]], history: str = ""
+        self,
+        goal: str,
+        observations: list[dict[str, Any]],
+        history: str = "",
+        lessons: list[str] | None = None,
     ) -> dict[str, str]:
         return {"action": "final", "answer": "完成"}
 

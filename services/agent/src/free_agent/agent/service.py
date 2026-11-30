@@ -196,6 +196,7 @@ class AgentService:
         authorization: str,
         run_id: str | None = None,
         user_id: str = "",
+        lesson_mode: str = "auto",
     ) -> AsyncGenerator[AgentRun, None]:
         conversation: AgentConversation | None = None
         history = ""
@@ -265,6 +266,8 @@ class AgentService:
                 # 本轮的 run.id 作为追踪 id 透传给 free-ai：前端只拿得到这个值，
                 # 靠它把「用户采没采用」挂回那次生成的质量指标（见 java.py 的 TRACE_HEADER）。
                 run_id=run.id,
+                # 规则注入开关：off 时既不取决策规则，也不向下游透传注入
+                lesson_mode=lesson_mode,
             ):
                 run.steps = [AgentStep(**step) for step in state.get("steps", [])]
                 run.result = self._build_result(state)
