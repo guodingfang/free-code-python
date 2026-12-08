@@ -9,6 +9,10 @@ FreeCode 平台的 Python 侧服务集合（单仓多服务）。Java 侧在同�
 
 两个服务**独立打包、独立镜像、独立部署**，互相不 import，只通过 HTTP/JSON 契约通信。
 
+更细的文档在 [`docs/`](docs/README.md)：系统全景与跨服务契约（[architecture](docs/architecture.md)）、
+Agent 内部机制（[agent](docs/agent.md)）、OCR 实现笔记（[ocr](docs/ocr.md)）、
+开发/部署/排障（[operations](docs/operations.md)）、设计与踩坑记录（[lessons](docs/lessons.md)）。
+
 ## Boundaries
 
 ```text
@@ -18,8 +22,10 @@ Java:   business capabilities, permissions, ACL, writes, audit,
         page rendering, chunking, versioning, task queue
 ```
 
-Python **must not** connect to business MySQL/MongoDB/Redis. All business access goes through
-Java tool APIs and forwards the caller's authorization.
+Python **must not** connect to business MySQL/MongoDB. All business access goes through
+Java tool APIs and forwards the caller's authorization. The only Redis this repo touches is
+the Agent's **own** state (runs, conversations, per-user concurrency slots) — see
+[architecture.md §6](docs/architecture.md); clearing it loses chat history, not business data.
 
 ## Layout
 
@@ -27,7 +33,9 @@ Java tool APIs and forwards the caller's authorization.
 services/
 ├── agent/                        free-agent，8085
 │   ├── pyproject.toml            package free_agent
+│   ├── README.md                 服务级说明（职责、目录、本地入口）
 │   ├── src/free_agent/
+│   │   ├── py.typed              标记本包内联类型，下游 mypy 可见
 │   │   ├── main.py               FastAPI 入口（校验错误 → 1001 信封；AgentApiError → 对应 HTTP/code）
 │   │   ├── config.py             env 驱动配置（FREE_AGENT_ 前缀）
 │   │   ├── mcp_server.py         只读 MCP Server（stdio / sse）
@@ -59,15 +67,23 @@ services/
     │   └── errors.py             413/422/429/503/401 统一错误体
     └── tests/
 
+docs/                             设计说明、契约与运维手册（入口：docs/README.md）
+├── architecture.md               系统全景、调用链、错误码、Redis 键、追踪
+├── agent.md / ocr.md             agent 内部机制 / OCR 实现笔记
+├── operations.md                 环境、测试、lint、镜像、脚本、排障
+├── lessons.md                    设计决策与踩坑记录
+└── eval/                         评测产物（compare-report-2.md / .json）
+
 docker/
 ├── agent.Dockerfile              构建上下文 = 仓库根
 └── ocr.Dockerfile
 
+.dockerignore                     构建上下文排除 .venv/.uv-cache/.git/.env 等
 pyproject.toml                    仓库根：只放 ruff / pytest / mypy 工具配置（不是安装包）
 scripts/                          运维与联调脚本（读环境变量，不写死凭据）
 ```
 
-`free_ocr` 的接口契约与错误码见 `services/ocr/README.md`。
+`free_ocr` 的接口契约与错误码见 `services/ocr/README.md`；两个服务的实现细节在 `docs/` 下。
 
 ## Scripts
 
@@ -85,7 +101,7 @@ scripts/                          运维与联调脚本（读环境变量，不�
 | `migrate_summary_field.py` | 一次性数据迁移（`elementCount` → `topLevelElementCount`），幂等 |
 | `run-agent.ps1` | 守护进程：崩溃后自动重启（`-NoRestart` 单次运行） |
 
-已有评测结果：`compare-report-2.md` / `.json`（改造后的 10 条用例对比）。
+已有评测结果：[docs/eval/compare-report-2.md](docs/eval/compare-report-2.md)（与 `.json` 同名，10 条用例对比）。
 
 ## Run
 
@@ -134,12 +150,17 @@ GET http://127.0.0.1:8085/health      # agent
 GET http://127.0.0.1:8086/health      # ocr（未就绪返回 503，含 warmed/detail）
 ```
 
-跑测试（根目录一次跑两个服务）：
+跑测试与静态检查（根目录一次覆盖两个服务）：
 
 ```bash
 pytest                      # services/agent/tests + services/ocr/tests
 pytest services/ocr/tests   # 只跑 OCR
+ruff check .                # lint（isort 已声明 free_agent / free_ocr 为 first-party）
+mypy                        # strict；files/mypy_path 已在根 pyproject 里配好
 ```
+
+> `ruff format` 未纳入门禁：历史代码是手工排版的，`ruff format --check` 会报二十多个文件，
+> 不要顺手全量格式化（diff 会淹没有效改动）。细节见 [docs/operations.md §3](docs/operations.md)。
 
 ## Docker
 
@@ -154,14 +175,26 @@ docker build -f docker/ocr.Dockerfile   -t free-code-python/ocr   .
 
 ## Environment
 
+全部变量与默认值见 [`.env.example`](.env.example)（两个服务共用一个 `.env`，各自前缀互不干扰）：
+
 ```text
+# free-agent（8085）
 FREE_AGENT_APP_PORT=8085
 FREE_AGENT_JAVA_BASE_URL=http://free-gateway:8080
 FREE_AGENT_JAVA_TIMEOUT_SECONDS=30
 FREE_AGENT_REDIS_URL=redis://127.0.0.1:6379/0
 FREE_AGENT_MAX_CONCURRENT_RUNS_PER_USER=3
 FREE_AGENT_RUN_LOCK_TTL_SECONDS=900
+
+# free-ocr（8086）
+FREE_OCR_APP_PORT=8086
+FREE_OCR_ENGINE=rapidocr
+FREE_OCR_MAX_CONCURRENCY=2
+FREE_OCR_INTERNAL_TOKEN=
 ```
+
+`.env` 的候选顺序是 `FREE_AGENT_ENV_FILE`/`FREE_OCR_ENV_FILE` → **仓库根 `.env`** → 当前工作目录 `.env`，
+所以从哪个目录启动都不影响配置（细节见 [docs/operations.md](docs/operations.md)）。
 
 Do not commit tokens or credentials.
 
@@ -169,8 +202,8 @@ Do not commit tokens or credentials.
 
 单用户同时最多 **3** 个 Agent 任务（`FREE_AGENT_MAX_CONCURRENT_RUNS_PER_USER`）：
 
-- 闸门在进入 Agent 循环**之前**：超限直接返回 `429` + `{"code":1200,"message":"同时进行的 Agent 任务已达上限（3 个）…"}`，
-  不会留下一条注定失败的 run 记录。
+- 闸门在进入 Agent 循环**之前**：超限直接返回 `{"code":1200,"message":"同时进行的 Agent 任务已达上限（3 个）…"}`，
+  不会留下一条注定失败的 run 记录（HTTP 仍是 200，按平台约定）。
 - 状态放 Redis ZSET `free-agent:lock:run:{userId}`（member=run token，score=过期时间戳），
   多副本共享；未配置 `FREE_AGENT_REDIS_URL` 时退化为进程内计数，并在启动日志告警。
 - 每个 run 推进一步就续期一次；进程崩溃后由 TTL（默认 900s）自动回收名额。

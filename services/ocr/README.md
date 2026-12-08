@@ -166,7 +166,8 @@ python services/ocr/scripts/smoke_ocr.py --image scan.png --expect 合约电量 
 
 ## 环境变量
 
-前缀 `FREE_OCR_`，大小写不敏感，可选读工作目录下的 `.env`。
+前缀 `FREE_OCR_`，大小写不敏感。`.env` 的候选顺序：`FREE_OCR_ENV_FILE` → 仓库根 `.env` → 当前工作目录
+`.env`（后者覆盖前者，与 free-agent 同一套规则；细节见 [docs/ocr.md](../docs/ocr.md)）。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
