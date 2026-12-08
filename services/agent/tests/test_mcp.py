@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from free_agent.mcp_server import mcp
 

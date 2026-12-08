@@ -1,4 +1,4 @@
-﻿import httpx
+import httpx
 import pytest
 
 from free_agent.clients.java import JavaToolClient, JavaToolError

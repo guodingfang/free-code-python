@@ -14,6 +14,12 @@
 line-length = 100
 target-version = "py311"
 
+[tool.ruff.lint.isort]
+# 两个服务的包各自在 services/*/src 下，ruff 只看仓库根，猜不到它们属于本仓。
+# 不声明的话，`from free_agent...` 会被当成第三方，与 import pytest 挤进同一组，
+# I001 会要求删掉两行之间那个语义上正确的空行。
+known-first-party = ["free_agent", "free_ocr"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 # 服务各自带 tests/；根目录只放工具配置
@@ -24,3 +30,13 @@ pythonpath = ["services/agent/src", "services/ocr/src"]
 python_version = "3.12"
 strict = true
 mypy_path = "services/agent/src:services/ocr/src"
+# 不给 files 的话裸跑 mypy 会报「Missing target module, package, files」，等于没有入口。
+files = ["services/agent/src", "services/ocr/src"]
+# 响应模型用 alias + populate_by_name 构造（engine_version= 而不是 engineVersion=），
+# 不开 pydantic 插件时 mypy 只认 alias，会报一堆 call-arg 假错。
+plugins = ["pydantic.mypy"]
+
+# OCR 的两个可选引擎都没有类型存根，且是运行期才 import 的。
+[[tool.mypy.overrides]]
+module = ["rapidocr_onnxruntime.*", "paddleocr.*"]
+ignore_missing_imports = true

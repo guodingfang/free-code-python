@@ -7,6 +7,7 @@ Redis 双写由现有用例与线上探测脚本覆盖。
 from __future__ import annotations
 
 import pytest
+
 from free_agent.agent.conversation_store import conversation_store
 from free_agent.agent.models import AgentRunRequest
 from free_agent.agent.service import AgentService

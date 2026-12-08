@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+
 from free_agent.main import app
 
 

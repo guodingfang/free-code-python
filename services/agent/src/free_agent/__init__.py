@@ -1,4 +1,4 @@
-﻿"""free_agent package (free-agent service).
+"""free_agent package (free-agent service).
 
 Silence one third-party pending-deprecation warning that langgraph emits at import
 time and that we cannot avoid from our own code:

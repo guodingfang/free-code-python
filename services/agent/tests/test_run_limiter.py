@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from free_agent.agent.quota import RunLimiter
 

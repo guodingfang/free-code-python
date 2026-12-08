@@ -1,0 +1,31 @@
+# 构建上下文是仓库根，但镜像只需要 services/*/ 的清单与源码。
+# 不排除这些目录的话，本机的虚拟环境、uv 缓存、git 历史都会被塞进上下文（数百 MB、构建极慢），
+# 而且会把本地 .env（含真实凭据）一起送进构建上下文。
+.git
+.gitignore
+.venv/
+.venv312/
+.uv-cache/
+.env
+.env.example
+.idea/
+.agent-eval/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+**/__pycache__/
+**/*.py[cod]
+docs/
+scripts/
+docker/
+tests/
+**/tests/
+**/.venv/
+**/*.egg-info/
+dist/
+build/
+logs/
+pytest-of-*/
+*.md
+!services/ocr/README.md
+!services/agent/README.md
