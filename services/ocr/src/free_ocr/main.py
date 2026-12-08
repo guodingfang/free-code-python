@@ -285,7 +285,10 @@ def create_app(
     application.state.engine = ocr_engine
     application.state.semaphore = threading.BoundedSemaphore(max(1, int(cfg.max_concurrency)))
     application.state.warmup_started = False
-    application.state.warmup_error: str | None = None
+    # 先落到有注解的本地变量再挂到 state：直接写 `state.x: T = ...` 会被 mypy 判成
+    # 「给非 self 属性声明类型」（misc），而裸赋 None 又会被推断成 None 类型。
+    warmup_error: str | None = None
+    application.state.warmup_error = warmup_error
 
     @application.exception_handler(ApiError)
     async def _handle_api_error(_request: Request, exc: ApiError) -> JSONResponse:
@@ -326,7 +329,7 @@ def create_app(
         engine_impl: OcrEngine = request.app.state.engine
         status_text, detail = _health_snapshot(request.app)
         body = HealthResponse(
-            status=status_text,  # type: ignore[arg-type]
+            status=status_text,
             engine=engine_impl.name,
             model=engine_impl.model,
             warmed=engine_impl.ready,

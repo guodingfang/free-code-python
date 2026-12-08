@@ -6,9 +6,49 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _repo_root() -> Path | None:
+    """仓库根（含 pyproject.toml 与 services/ 的那一层）；非源码运行时返回 None。"""
+    # config.py → free_ocr → src → ocr → services → free-code-python
+    here = Path(__file__).resolve()
+    parents = here.parents
+    if len(parents) <= 4:
+        return None
+    candidate = parents[4]
+    if (candidate / "pyproject.toml").is_file() and (candidate / "services").is_dir():
+        return candidate
+    return None
+
+
+def _env_files() -> tuple[Path, ...]:
+    """`.env` 候选路径，按优先级从低到高排列（后者覆盖前者）。
+
+    与 free-agent 保持同一套规则：**锚定仓库根**，而不是相对当前工作目录解析。
+    默认的 `env_file=".env"` 相对 CWD 解析，从 `services/ocr` 启动就读不到仓库根的
+    `.env`，配在里面的 `FREE_OCR_*` 会静默失效（全部回落到默认值）。
+    """
+    candidates: list[Path] = []
+    explicit = os.environ.get("FREE_OCR_ENV_FILE")
+    if explicit:
+        candidates.append(Path(explicit))
+    root = _repo_root()
+    if root is not None:
+        candidates.append(root / ".env")  # 仓库根：本地开发的主配置
+    candidates.append(Path.cwd() / ".env")  # 服务目录：允许就近覆盖
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in candidates:
+        resolved = path.expanduser().resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return tuple(unique)
 
 
 class Settings(BaseSettings):
@@ -16,7 +56,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_prefix="FREE_OCR_",
-        env_file=".env",
+        env_file=_env_files(),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",

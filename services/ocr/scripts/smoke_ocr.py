@@ -73,7 +73,7 @@ def main() -> int:
         image_path = Path(__file__).resolve().parent / "_sample.png"
         if not image_path.is_file():
             sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from make_sample import SAMPLE_LINES, build, degrade, find_font  # noqa: PLC0415
+            from make_sample import SAMPLE_LINES, build, degrade, find_font
 
             font_path = find_font()
             image = build(SAMPLE_LINES, font_path, 34, 48)
@@ -85,7 +85,10 @@ def main() -> int:
         return 2
 
     raw = image_path.read_bytes()
-    fmt = {"jpg": "jpeg", ".jpeg": "jpeg"}.get(image_path.suffix.lower(), image_path.suffix.lower().lstrip("."))
+    # suffix 带点：键必须写成 ".jpg"/".jpeg"，否则永远匹配不到。
+    fmt = {".jpg": "jpeg", ".jpeg": "jpeg"}.get(
+        image_path.suffix.lower(), image_path.suffix.lower().lstrip(".")
+    )
     fmt = fmt if fmt in {"png", "jpeg", "bmp", "tiff"} else "png"
 
     # 3. 识别
