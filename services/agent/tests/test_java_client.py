@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -33,4 +35,25 @@ async def test_java_business_error_is_raised() -> None:
         await client.get_page("1", "Bearer user-token")
 
     assert exc.value.code == 1003
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_list_materials_forwards_keyword_and_module() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/materials/list"
+        assert request.headers["Authorization"] == "Bearer user-token"
+        payload = json.loads(request.content)
+        assert payload["keyword"] == "天气"
+        assert payload["moduleId"] == "10"
+        return httpx.Response(200, json={"code": 0, "data": {"list": [], "total": 0}})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://java")
+    client = JavaToolClient("http://java", http_client=http)
+
+    data = await client.list_materials(
+        "Bearer user-token", keyword="天气", module_id="10"
+    )
+
+    assert data["total"] == 0
     await client.aclose()

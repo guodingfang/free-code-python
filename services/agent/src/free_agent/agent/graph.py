@@ -24,6 +24,8 @@ class AgentState(TypedDict, total=False):
     # ReAct 决策的 LLM 调用不带图（每轮 2k tokens × N 轮不可接受）
     image_ids: list[str]
     action: str
+    # list_materials 的可选检索词（由决策 LLM 给出）；不影响其它动作
+    query: str
     wants_page: bool
     steps: list[dict[str, Any]]
     result: dict[str, Any] | None
@@ -122,6 +124,7 @@ class AgentGraph:
         "search_knowledge",
         "list_components",
         "list_metrics",
+        "list_materials",
         "plan_page",
         "confirm_plan",
         "generate_page",
@@ -261,6 +264,8 @@ class AgentGraph:
                     update: AgentState = {"action": planned}
                     if action == "generate_page":
                         update["wants_page"] = True
+                    if action == "list_materials":
+                        update["query"] = str(decision.get("query") or "")
                     return update
                 # 模型选了一个"现在做不了"的动作（已经做过 / 前置没满足）。
                 # 过去这里是**静默丢弃**：直接掉到兜底分支，steps 里什么也不留。
@@ -451,6 +456,17 @@ class AgentGraph:
                     state["authorization"], page=1, page_size=50
                 ),
                 summarize=self._summarize_metrics,
+                retries=1,
+            )
+        if action == "list_materials":
+            keyword = state.get("query") or None
+            return await self._call(
+                state,
+                tool="list_materials",
+                call=lambda: self._client.list_materials(
+                    state["authorization"], keyword=keyword, page=1, page_size=50
+                ),
+                summarize=self._summarize_materials,
                 retries=1,
             )
         if action == "confirm_plan":
@@ -803,6 +819,24 @@ class AgentGraph:
             "metrics": [
                 {"code": item.get("code"), "name": item.get("name"), "unit": item.get("unit")}
                 for item in items[:50]
+                if isinstance(item, dict)
+            ],
+        }
+
+    @staticmethod
+    def _summarize_materials(data: dict[str, Any]) -> dict[str, Any]:
+        items = data.get("list") or []
+        return {
+            "total": data.get("total"),
+            "returned": len(items),
+            "items": [
+                {
+                    "name": item.get("name"),
+                    "type": item.get("type"),
+                    "url": item.get("url"),
+                    "tags": item.get("tags") or [],
+                }
+                for item in items[:20]
                 if isinstance(item, dict)
             ],
         }

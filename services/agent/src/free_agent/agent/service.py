@@ -170,6 +170,9 @@ class AgentService:
         elif "list_metrics" in tools:
             kind = "metrics"
             summary = {"total": result.get("total")}
+        elif "list_materials" in tools:
+            kind = "materials"
+            summary = {"total": result.get("total"), "items": result.get("items") or []}
         elif "get_page" in tools:
             kind = "page"
             summary = {

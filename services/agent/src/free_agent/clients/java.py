@@ -173,6 +173,23 @@ class JavaToolClient:
         data = await self._post("/api/knowledge/metrics/list", payload, authorization)
         return data if isinstance(data, dict) else {"list": data}
 
+    async def list_materials(
+        self,
+        authorization: str,
+        keyword: str | None = None,
+        module_id: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        """查平台物料库（图片 / 图标 / JSON）。只读，用于选素材或回答「有哪些物料」。"""
+        payload: dict[str, Any] = {"page": page, "pageSize": page_size}
+        if keyword:
+            payload["keyword"] = keyword
+        if module_id:
+            payload["moduleId"] = module_id
+        data = await self._post("/api/materials/list", payload, authorization)
+        return data if isinstance(data, dict) else {"list": data}
+
     async def confirm_plan(
         self, plan_id: str, plan: dict[str, Any], authorization: str
     ) -> dict[str, Any]:

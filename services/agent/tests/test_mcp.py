@@ -12,6 +12,7 @@ async def test_mcp_exposes_read_only_tools() -> None:
         "get_page",
         "list_components",
         "list_metrics",
+        "list_materials",
     } <= names
     assert "create_page" not in names
     assert "publish_page" not in names

@@ -1046,6 +1046,58 @@ async def test_list_components_does_not_filter_by_goal() -> None:
     assert run.status == "succeeded"
     summary = (run.result or {}).get("agent", {}).get("summary") or {}
     assert summary.get("total") == 55, "the unfiltered total must reach the summary"
+
+
+@pytest.mark.asyncio
+async def test_list_materials_passes_query_and_surfaces_items() -> None:
+    seen: list[str | None] = []
+
+    class RecordingMaterials(FakeJavaClient):
+        async def list_materials(
+            self,
+            authorization: str,
+            keyword: str | None = None,
+            module_id: str | None = None,
+            page: int = 1,
+            page_size: int = 50,
+        ) -> dict[str, Any]:
+            assert authorization == "Bearer user-token"
+            seen.append(keyword)
+            return {
+                "total": 1,
+                "list": [
+                    {
+                        "name": "天气图标-阵雪",
+                        "type": "icon",
+                        "url": "/api/materials/asset?key=a",
+                        "tags": ["天气"],
+                    }
+                ],
+            }
+
+    class QueryLlm(FakeLlm):
+        async def next_action(
+            self,
+            goal: str,
+            observations: list[dict[str, Any]],
+            history: str = "",
+            lessons: list[str] | None = None,
+        ) -> dict[str, str]:
+            self.calls += 1
+            if self.calls == 1:
+                return {"action": "list_materials", "query": "天气", "answer": ""}
+            return {"action": "final", "answer": "有天气图标"}
+
+    service = AgentService(RecordingMaterials(), QueryLlm("list_materials"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="物料库里有哪些天气图标", mode="auto"), "Bearer user-token"
+    )
+
+    assert seen == ["天气"]
+    assert run.steps[0].tool == "list_materials"
+    summary = (run.result or {}).get("agent", {}).get("summary") or {}
+    assert summary.get("total") == 1
+    assert summary["items"][0]["name"] == "天气图标-阵雪"
 @pytest.mark.asyncio
 async def test_modify_carries_over_overlays_when_model_drops_them() -> None:
     """局部修改不能因为模型没回吐弹框层就把它删掉。

@@ -11,6 +11,8 @@ SYSTEM_PROMPT = """你是页面构建 Agent 的决策器：根据用户目标和
 - search_knowledge：检索需求文档与指标口径。目标涉及业务定义、字段含义、展示约定时使用。
 - list_components：查询可用组件目录，用于确认组件是否存在。
 - list_metrics：查询指标定义清单（code/名称/单位）。
+- list_materials：查询平台物料库（图片 / 图标 / JSON）。需要选素材或回答「有哪些素材」时用；
+  可在 JSON 里额外返回 `query`（如 {"action":"list_materials","query":"天气"}），不传则按目标文本检索。
 - plan_page：为「新建或重做整页」产出结构化规划。只有确实要产出页面时才用。
 - confirm_plan：确认已有规划。生成页面前必须先确认。
 - generate_page：按已确认规划生成整页 PageSchema。仅当用户需要一个可用页面时使用。
@@ -39,6 +41,7 @@ class LlmClient:
         "search_knowledge",
         "list_components",
         "list_metrics",
+        "list_materials",
         "plan_page",
         "confirm_plan",
         "generate_page",
@@ -132,6 +135,7 @@ class LlmClient:
         return {
             "action": str(action),
             "answer": str(data.get("answer") or ""),
+            "query": str(data.get("query") or ""),
         }
 
     async def aclose(self) -> None:
