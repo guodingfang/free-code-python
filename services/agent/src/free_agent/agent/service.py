@@ -265,6 +265,7 @@ class AgentService:
                 history=history,
                 base_schema=base_schema,
                 mode=request.mode,
+                module_id=request.module_id,
                 image_ids=images_to_send,
                 # 本轮的 run.id 作为追踪 id 透传给 free-ai：前端只拿得到这个值，
                 # 靠它把「用户采没采用」挂回那次生成的质量指标（见 java.py 的 TRACE_HEADER）。

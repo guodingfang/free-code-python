@@ -204,6 +204,7 @@ class JavaToolClient:
         authorization: str,
         page_id: str | None = None,
         page_schema: dict[str, Any] | None = None,
+        module_id: str | None = None,
         message: str | None = None,
         timeout_seconds: float = 240.0,
         image_ids: list[str] | None = None,
@@ -213,6 +214,8 @@ class JavaToolClient:
             payload["pageId"] = page_id
         if page_schema:
             payload["pageSchema"] = page_schema
+        if module_id:
+            payload["moduleId"] = module_id
         if message:
             payload["message"] = message
         if image_ids:
@@ -252,6 +255,7 @@ class JavaToolClient:
         page_schema: dict[str, Any],
         authorization: str,
         page_id: str | None = None,
+        module_id: str | None = None,
         timeout_seconds: float = 240.0,
         image_ids: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -262,6 +266,8 @@ class JavaToolClient:
         }
         if page_id:
             payload["pageId"] = page_id
+        if module_id:
+            payload["context"]["moduleId"] = module_id
         if image_ids:
             payload["imageIds"] = list(image_ids)
         headers = self._sse_headers(authorization)
@@ -373,6 +379,7 @@ class JavaToolClient:
         error_summary: str,
         authorization: str,
         page_id: str | None = None,
+        module_id: str | None = None,
         timeout_seconds: float = 180.0,
     ) -> dict[str, Any]:
         """让 free-ai 修一遍当前 schema（复用既有的 page_repair 场景）。
@@ -389,6 +396,8 @@ class JavaToolClient:
         }
         if page_id:
             payload["pageId"] = page_id
+        if module_id:
+            payload["context"]["moduleId"] = module_id
         headers = self._sse_headers(authorization)
         async with self._client.stream(
             "POST",

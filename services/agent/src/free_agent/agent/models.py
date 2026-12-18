@@ -12,6 +12,7 @@ class AgentRunRequest(BaseModel):
     goal: str = Field(min_length=1, max_length=4000)
     page_id: str | None = Field(default=None, alias="pageId")
     page_schema: dict[str, Any] | None = Field(default=None, alias="pageSchema")
+    module_id: str | None = Field(default=None, alias="moduleId")
     base_version: int | None = Field(default=None, alias="baseVersion")
     mode: AgentMode = "auto"
     conversation_id: str | None = Field(default=None, alias="conversationId")

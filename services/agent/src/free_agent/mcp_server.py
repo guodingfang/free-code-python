@@ -97,14 +97,15 @@ async def list_metrics(
 
 @mcp.tool()
 async def list_materials(
-    keyword: str = "", page: int = 1, page_size: int = 50,
+    keyword: str = "", module_id: str = "", page: int = 1, page_size: int = 50,
     ctx: Context[Any, Any, Any] | None = None,
 ) -> str:
     """查询平台物料库中的图片 / 图标 / JSON 素材。"""
     client = _client()
     try:
         data = await client.list_materials(
-            _token(ctx), keyword=keyword or None, page=page, page_size=page_size
+            _token(ctx), keyword=keyword or None, module_id=module_id or None,
+            page=page, page_size=page_size
         )
         return json.dumps(data, ensure_ascii=False)
     finally:

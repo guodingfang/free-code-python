@@ -44,6 +44,7 @@ class FakeJavaClient:
         error_summary: str,
         authorization: str,
         page_id: str | None = None,
+        module_id: str | None = None,
         timeout_seconds: float = 180.0,
     ) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
@@ -113,6 +114,7 @@ class FakeJavaClient:
         page_schema: dict[str, Any],
         authorization: str,
         page_id: str | None = None,
+        module_id: str | None = None,
     ) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         assert page_schema
@@ -140,6 +142,7 @@ class FakeJavaClient:
         authorization: str,
         page_id: str | None = None,
         page_schema: dict[str, Any] | None = None,
+        module_id: str | None = None,
     ) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         assert plan_id == "plan-1"
@@ -153,7 +156,8 @@ class FakeJavaClient:
         }
 
     async def plan_page(
-        self, goal: str, authorization: str, page_id: str | None = None
+        self, goal: str, authorization: str, page_id: str | None = None,
+        module_id: str | None = None,
     ) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         assert goal
@@ -548,7 +552,8 @@ async def test_failed_step_reports_error_in_answer() -> None:
 
     class Failing(FakeJavaClient):
         async def plan_page(
-            self, goal: str, authorization: str, page_id: str | None = None
+            self, goal: str, authorization: str, page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             raise JavaToolError(1200, "AI 服务连接失败，请稍后重试")
 
@@ -571,7 +576,8 @@ async def test_transient_plan_failure_retries_once() -> None:
 
     class Flaky(FakeJavaClient):
         async def plan_page(
-            self, goal: str, authorization: str, page_id: str | None = None
+            self, goal: str, authorization: str, page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             calls["n"] += 1
             if calls["n"] == 1:
@@ -604,7 +610,8 @@ async def test_business_plan_failure_is_not_retried() -> None:
 
     class Rejected(FakeJavaClient):
         async def plan_page(
-            self, goal: str, authorization: str, page_id: str | None = None
+            self, goal: str, authorization: str, page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             calls["n"] += 1
             raise JavaToolError(1003, "无权限")
@@ -687,6 +694,7 @@ async def test_second_turn_uses_previous_schema_as_base() -> None:
             page_schema: dict[str, Any],
             authorization: str,
             page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             FakeJavaClient.last_page_schema = page_schema
             changed = dict(page_schema)
@@ -708,7 +716,8 @@ async def test_second_turn_uses_previous_schema_as_base() -> None:
 
     class FirstTurnClient(PageFake):
         async def plan_page(
-            self, goal: str, authorization: str, page_id: str | None = None
+            self, goal: str, authorization: str, page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "planId": "plan-1",
@@ -728,6 +737,7 @@ async def test_second_turn_uses_previous_schema_as_base() -> None:
             authorization: str,
             page_id: str | None = None,
             page_schema: dict[str, Any] | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": generation_schema,
@@ -776,7 +786,8 @@ async def test_assistant_message_carries_kind_and_summary() -> None:
 
     class DraftClient(FakeJavaClient):
         async def plan_page(
-            self, goal: str, authorization: str, page_id: str | None = None
+            self, goal: str, authorization: str, page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "planId": "plan-1",
@@ -796,6 +807,7 @@ async def test_assistant_message_carries_kind_and_summary() -> None:
             authorization: str,
             page_id: str | None = None,
             page_schema: dict[str, Any] | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": schema,
@@ -827,7 +839,8 @@ async def test_assistant_message_carries_kind_and_summary() -> None:
 async def test_empty_generated_schema_is_marked_failed() -> None:
     class EmptyDraftClient(FakeJavaClient):
         async def plan_page(
-            self, goal: str, authorization: str, page_id: str | None = None
+            self, goal: str, authorization: str, page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "planId": "plan-1",
@@ -847,6 +860,7 @@ async def test_empty_generated_schema_is_marked_failed() -> None:
             authorization: str,
             page_id: str | None = None,
             page_schema: dict[str, Any] | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": {},
@@ -928,6 +942,7 @@ async def test_modify_exposes_validation_in_artifacts() -> None:
             page_schema: dict[str, Any],
             authorization: str,
             page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": schema,
@@ -969,6 +984,7 @@ async def test_summary_omits_validation_counters_when_not_validated() -> None:
             page_schema: dict[str, Any],
             authorization: str,
             page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": schema,
@@ -1050,7 +1066,7 @@ async def test_list_components_does_not_filter_by_goal() -> None:
 
 @pytest.mark.asyncio
 async def test_list_materials_passes_query_and_surfaces_items() -> None:
-    seen: list[str | None] = []
+    seen: list[tuple[str | None, str | None]] = []
 
     class RecordingMaterials(FakeJavaClient):
         async def list_materials(
@@ -1062,7 +1078,7 @@ async def test_list_materials_passes_query_and_surfaces_items() -> None:
             page_size: int = 50,
         ) -> dict[str, Any]:
             assert authorization == "Bearer user-token"
-            seen.append(keyword)
+            seen.append((keyword, module_id))
             return {
                 "total": 1,
                 "list": [
@@ -1090,14 +1106,44 @@ async def test_list_materials_passes_query_and_surfaces_items() -> None:
 
     service = AgentService(RecordingMaterials(), QueryLlm("list_materials"))  # type: ignore[arg-type]
     run = await service.run(
-        AgentRunRequest(goal="物料库里有哪些天气图标", mode="auto"), "Bearer user-token"
+        AgentRunRequest(
+            goal="物料库里有哪些天气图标", mode="auto", moduleId="2112373170365976578"
+        ),
+        "Bearer user-token",
     )
 
-    assert seen == ["天气"]
+    assert seen == [("天气", "2112373170365976578")]
     assert run.steps[0].tool == "list_materials"
     summary = (run.result or {}).get("agent", {}).get("summary") or {}
     assert summary.get("total") == 1
     assert summary["items"][0]["name"] == "天气图标-阵雪"
+
+
+@pytest.mark.asyncio
+async def test_module_id_reaches_page_plan() -> None:
+    seen: list[str | None] = []
+
+    class RecordingPlan(FakeJavaClient):
+        async def plan_page(
+            self,
+            goal: str,
+            authorization: str,
+            page_id: str | None = None,
+            module_id: str | None = None,
+        ) -> dict[str, Any]:
+            seen.append(module_id)
+            return await super().plan_page(
+                goal, authorization, page_id=page_id, module_id=module_id
+            )
+
+    service = AgentService(RecordingPlan(), FakeLlm("plan_page"))  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(goal="规划一个页面", moduleId="2112373170365976578"),
+        "Bearer user-token",
+    )
+
+    assert seen == ["2112373170365976578"]
+    assert run.status == "succeeded"
 @pytest.mark.asyncio
 async def test_modify_carries_over_overlays_when_model_drops_them() -> None:
     """局部修改不能因为模型没回吐弹框层就把它删掉。
@@ -1127,6 +1173,7 @@ async def test_modify_carries_over_overlays_when_model_drops_them() -> None:
             page_schema: dict[str, Any],
             authorization: str,
             page_id: str | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": produced,
@@ -1213,6 +1260,7 @@ async def test_repair_page_runs_once_when_validation_fails() -> None:
             authorization: str,
             page_id: str | None = None,
             page_schema: dict[str, Any] | None = None,
+            module_id: str | None = None,
         ) -> dict[str, Any]:
             return {
                 "schema": {"elements": [{"id": "root", "type": "PageContainer"}]},
@@ -1231,6 +1279,7 @@ async def test_repair_page_runs_once_when_validation_fails() -> None:
             error_summary: str,
             authorization: str,
             page_id: str | None = None,
+            module_id: str | None = None,
             timeout_seconds: float = 180.0,
         ) -> dict[str, Any]:
             _BrokenThenFixed.repairs += 1

@@ -13,6 +13,7 @@ from free_agent.clients.llm import LlmClient
 class AgentState(TypedDict, total=False):
     goal: str
     page_id: str | None
+    module_id: str | None
     authorization: str
     # 本轮运行的 id（= AgentRun.id）。作为 X-Trace-Id 透传给 free-ai：
     # 前端只拿得到这个值，靠它才能把「用户采没采用」挂回那次生成的质量指标。
@@ -153,6 +154,7 @@ class AgentGraph:
         history: str = "",
         base_schema: dict[str, Any] | None = None,
         mode: str = "auto",
+        module_id: str | None = None,
         image_ids: list[str] | None = None,
         run_id: str = "",
         lesson_mode: str = "auto",
@@ -166,6 +168,7 @@ class AgentGraph:
                 {
                     "goal": goal,
                     "page_id": page_id,
+                    "module_id": module_id,
                     "authorization": authorization,
                     "run_id": run_id,
                     "history": history,
@@ -464,7 +467,8 @@ class AgentGraph:
                 state,
                 tool="list_materials",
                 call=lambda: self._client.list_materials(
-                    state["authorization"], keyword=keyword, page=1, page_size=50
+                    state["authorization"], keyword=keyword,
+                    module_id=state.get("module_id"), page=1, page_size=50
                 ),
                 summarize=self._summarize_materials,
                 retries=1,
@@ -496,6 +500,7 @@ class AgentGraph:
                     state["authorization"],
                     page_id=state.get("page_id"),
                     page_schema=self._latest_page_schema(state),
+                    module_id=state.get("module_id"),
                     **extra,
                 ),
                 summarize=self._summarize_generate,
@@ -513,6 +518,7 @@ class AgentGraph:
                     base,
                     state["authorization"],
                     page_id=state.get("page_id"),
+                    module_id=state.get("module_id"),
                     **extra,
                 ),
                 summarize=lambda data: self._summarize_modify(data, base),
@@ -530,7 +536,8 @@ class AgentGraph:
                 state,
                 tool="repair_page",
                 call=lambda: self._client.repair_page(
-                    repair_base, summary, state["authorization"], page_id=state.get("page_id")
+                    repair_base, summary, state["authorization"],
+                    page_id=state.get("page_id"), module_id=state.get("module_id")
                 ),
                 summarize=self._summarize_repair,
                 retries=0,
@@ -543,7 +550,8 @@ class AgentGraph:
             state,
             tool="plan_page",
             call=lambda: self._client.plan_page(
-                state["goal"], state["authorization"], page_id=state.get("page_id"), **extra
+                state["goal"], state["authorization"], page_id=state.get("page_id"),
+                module_id=state.get("module_id"), **extra
             ),
             summarize=self._summarize_plan,
             retries=1,
