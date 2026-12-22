@@ -546,6 +546,72 @@ async def test_approve_rejects_stale_base_version() -> None:
             run.id, AgentApproveRequest(name="草稿"), "Bearer user-token"
         )
 
+
+@pytest.mark.asyncio
+async def test_approve_accepts_semver_base_version_matching_legacy_int() -> None:
+    """页面版本改成 1.0.x 后，baseVersion 传语义化字符串、页面仍返回旧整数也能判等。"""
+    schema = {
+        "pageId": "page-1",
+        "pageName": "旧页面",
+        "elements": [{"id": "title", "type": "Title"}],
+        "elementsMap": {"title": {"id": "title", "type": "Title"}},
+        "apis": {},
+        "variables": [],
+    }
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(
+            goal="把标题改大一点",
+            pageId="page-1",
+            pageSchema=schema,
+            baseVersion="1.0.14",
+            mode="modify",
+        ),
+        "Bearer user-token",
+    )
+
+    approved = await service.approve(
+        run.id, AgentApproveRequest(name="草稿"), "Bearer user-token"
+    )
+
+    assert approved.saved_page_id == "page-1"
+
+
+@pytest.mark.asyncio
+async def test_approve_compares_semver_base_version_as_string() -> None:
+    """两边都是 1.0.x 时按字符串比较（1.0.9 与 1.0.10 不能按数值截断）。"""
+    class SemverJava(FakeJavaClient):  # type: ignore[misc]
+        async def get_page(self, page_id: str, authorization: str) -> dict[str, Any]:
+            page = await super().get_page(page_id, authorization)
+            page["version"] = "1.0.10"
+            return page
+
+    schema = {
+        "pageId": "page-1",
+        "pageName": "旧页面",
+        "elements": [{"id": "title", "type": "Title"}],
+        "elementsMap": {"title": {"id": "title", "type": "Title"}},
+        "apis": {},
+        "variables": [],
+    }
+    service = AgentService(SemverJava())  # type: ignore[arg-type]
+    run = await service.run(
+        AgentRunRequest(
+            goal="把标题改大一点",
+            pageId="page-1",
+            pageSchema=schema,
+            baseVersion="1.0.9",
+            mode="modify",
+        ),
+        "Bearer user-token",
+    )
+
+    with pytest.raises(ValueError, match="页面已被修改"):
+        await service.approve(
+            run.id, AgentApproveRequest(name="草稿"), "Bearer user-token"
+        )
+
+
 @pytest.mark.asyncio
 async def test_failed_step_reports_error_in_answer() -> None:
     from free_agent.clients.java import JavaToolError

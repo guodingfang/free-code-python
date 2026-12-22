@@ -43,6 +43,14 @@ def _history_line(message: AgentMessage) -> str:
     return f"{message.role}: {message.content}{marker}"
 
 
+def _normalize_page_version(value: object) -> str:
+    """页面版本号归一：语义化字符串原样返回；旧整数（14 / "14"）按补丁位平移为 1.0.14。"""
+    text = str(value).strip()
+    if text.isdigit():
+        return f"1.0.{text}"
+    return text
+
+
 def _already_seen_images(messages: list[AgentMessage]) -> set[str]:
     """本会话里**已成功用过**的参考图 id。
 
@@ -503,7 +511,10 @@ class AgentService:
             if run.base_version is not None:
                 current = await self._client.get_page(page_id, authorization)
                 current_version = current.get("version")
-                if current_version is not None and int(current_version) != run.base_version:
+                if current_version is not None and (
+                    _normalize_page_version(current_version)
+                    != _normalize_page_version(run.base_version)
+                ):
                     raise ValueError("页面已被修改，请刷新后重试")
             await self._client.update_page(page_id, schema, authorization)
         else:

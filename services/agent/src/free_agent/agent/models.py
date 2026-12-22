@@ -13,7 +13,8 @@ class AgentRunRequest(BaseModel):
     page_id: str | None = Field(default=None, alias="pageId")
     page_schema: dict[str, Any] | None = Field(default=None, alias="pageSchema")
     module_id: str | None = Field(default=None, alias="moduleId")
-    base_version: int | None = Field(default=None, alias="baseVersion")
+    # 页面版本号自 2026-12 起是语义化字符串（1.0.x）；这里同时兼容旧前端的整数。
+    base_version: str | int | None = Field(default=None, alias="baseVersion")
     mode: AgentMode = "auto"
     conversation_id: str | None = Field(default=None, alias="conversationId")
     # 参考图 id（先调 free-ai 的 /api/ai/images/upload 获取）。
@@ -39,7 +40,8 @@ class AgentRun(BaseModel):
     conversation_id: str | None = None
     goal: str
     page_id: str | None = None
-    base_version: int | None = None
+    # 页面版本号（语义化字符串 1.0.x，或旧前端的整数）
+    base_version: str | int | None = None
     # 本轮带过的参考图 id。前端「查看这一轮结果」时可据此显示当轮配图。
     image_ids: list[str] = Field(default_factory=list)
     status: str
