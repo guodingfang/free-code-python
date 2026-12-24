@@ -4,6 +4,7 @@ import pytest
 
 from free_agent.agent.approve import AgentApproveRequest
 from free_agent.agent.models import AgentRun, AgentRunRequest
+from free_agent.agent.progress import progress_scope
 from free_agent.agent.service import AgentService
 
 
@@ -1367,3 +1368,24 @@ async def test_repair_page_runs_once_when_validation_fails() -> None:
     ]
     assert _BrokenThenFixed.repairs == 1
     assert run.status == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_stream_emits_step_started_before_each_tool() -> None:
+    """慢工具（plan 20s / generate 80s）开始前先发 step.started，避免界面长时间静默。"""
+    events: list[dict[str, object]] = []
+    service = AgentService(FakeJavaClient())  # type: ignore[arg-type]
+
+    with progress_scope(events.append):
+        async for _ in service.stream(
+            AgentRunRequest(goal="做一个营收页面", mode="create"), "Bearer user-token"
+        ):
+            pass
+
+    started = [event for event in events if event.get("type") == "step.started"]
+    assert [event["tool"] for event in started] == [
+        "plan_page",
+        "confirm_plan",
+        "generate_page",
+    ]
+    assert [event["index"] for event in started] == [1, 2, 3]

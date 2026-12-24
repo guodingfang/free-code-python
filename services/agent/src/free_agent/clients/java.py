@@ -1,10 +1,13 @@
 import contextlib
 import contextvars
 import json
+import time
 from collections.abc import Iterator
 from typing import Any
 
 import httpx
+
+from free_agent.agent.progress import emit_progress
 
 # 上游追踪头：把「一次 Agent 运行」与「free-ai 的若干次生成」对应起来。
 #
@@ -82,6 +85,55 @@ class JavaToolError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class _SseProgress:
+    """把 free-ai 的 reasoning / delta 聚合成**节流**的进度事件。
+
+    Agent 只取 SSE 最后的 done 结果，生成期间界面没有任何反馈。这里把上游的
+    reasoning / delta 按时间节流（默认 0.5s 一次）转成 ``tool.progress``，
+    供 ``/api/agent/stream`` 实时发给前端。只保留各阶段累计字符数与末尾一小段预览，
+    不保存全文 —— 进度事件本身不能和生成内容一样大。
+    """
+
+    FLUSH_INTERVAL_SECONDS = 0.5
+    PREVIEW_CHARS = 160
+
+    def __init__(self, tool: str) -> None:
+        self._tool = tool
+        self._started = time.monotonic()
+        # 第一次 add 就应发出一条，不要在首个半秒里全是静默
+        self._last_emit = -1.0e9
+        self._reasoning_chars = 0
+        self._content_chars = 0
+        self._tail: dict[str, str] = {"reasoning": "", "content": ""}
+        self._phase = "content"
+
+    def add(self, event: str, text: str) -> None:
+        if not text:
+            return
+        phase = "reasoning" if event == "reasoning" else "content"
+        if phase == "reasoning":
+            self._reasoning_chars += len(text)
+        else:
+            self._content_chars += len(text)
+        self._phase = phase
+        self._tail[phase] = (self._tail[phase] + text)[-self.PREVIEW_CHARS:]
+        now = time.monotonic()
+        if now - self._last_emit < self.FLUSH_INTERVAL_SECONDS:
+            return
+        self._last_emit = now
+        emit_progress(
+            {
+                "type": "tool.progress",
+                "tool": self._tool,
+                "phase": self._phase,
+                "reasoningChars": self._reasoning_chars,
+                "contentChars": self._content_chars,
+                "elapsedMs": int((now - self._started) * 1000),
+                "preview": self._tail[self._phase],
+            }
+        )
 
 
 class JavaToolClient:
@@ -233,6 +285,7 @@ class JavaToolClient:
                 raise JavaToolError(5000, f"page/generate HTTP {response.status_code}: {body[:200]}")
             event = ""
             data_lines: list[str] = []
+            progress = _SseProgress("generate_page")
             async for line in response.aiter_lines():
                 if line.startswith("event:"):
                     event = line[6:].strip()
@@ -240,6 +293,12 @@ class JavaToolClient:
                     data_lines.append(line[5:].strip())
                 elif not line.strip() and event:
                     data = self._sse_data(data_lines)
+                    if event in ("reasoning", "delta"):
+                        # 上游思考/内容增量只用于进度提示；最终结果仍以 done 为准
+                        progress.add(event, str(data.get("content") or ""))
+                        event = ""
+                        data_lines = []
+                        continue
                     if event == "error":
                         raise JavaToolError(1200, str(data.get("message", "页面生成失败")))
                     if event == "done":
@@ -283,6 +342,7 @@ class JavaToolClient:
                 raise JavaToolError(5000, f"page/modify HTTP {response.status_code}: {body[:200]}")
             event = ""
             data_lines: list[str] = []
+            progress = _SseProgress("modify_page")
             async for line in response.aiter_lines():
                 if line.startswith("event:"):
                     event = line[6:].strip()
@@ -290,6 +350,12 @@ class JavaToolClient:
                     data_lines.append(line[5:].strip())
                 elif not line.strip() and event:
                     data = self._sse_data(data_lines)
+                    if event in ("reasoning", "delta"):
+                        # 上游思考/内容增量只用于进度提示；最终结果仍以 done 为准
+                        progress.add(event, str(data.get("content") or ""))
+                        event = ""
+                        data_lines = []
+                        continue
                     if event == "error":
                         raise JavaToolError(1200, str(data.get("message", "页面修改失败")))
                     if event == "done":
@@ -411,6 +477,7 @@ class JavaToolClient:
                 raise JavaToolError(5000, f"page/repair HTTP {response.status_code}: {body[:200]}")
             event = ""
             data_lines: list[str] = []
+            progress = _SseProgress("repair_page")
             async for line in response.aiter_lines():
                 if line.startswith("event:"):
                     event = line[6:].strip()
@@ -418,6 +485,12 @@ class JavaToolClient:
                     data_lines.append(line[5:].strip())
                 elif not line.strip() and event:
                     data = self._sse_data(data_lines)
+                    if event in ("reasoning", "delta"):
+                        # 上游思考/内容增量只用于进度提示；最终结果仍以 done 为准
+                        progress.add(event, str(data.get("content") or ""))
+                        event = ""
+                        data_lines = []
+                        continue
                     if event == "error":
                         raise JavaToolError(1200, str(data.get("message", "页面修复失败")))
                     if event == "done":

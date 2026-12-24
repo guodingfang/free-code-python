@@ -60,6 +60,7 @@ HTTP 方法刻意全是 POST（除 `GET /health` 与两个 GET 查询），入�
 | event | 何时发 | `data` |
 | --- | --- | --- |
 | `run.started` | 建好 run、进图之前 | `{runId, goal, conversationId}` |
+| `step.progress` | 工具开始前 / 页面生成期间约 0.5s 一条（不落库） | `{type:"step.started", tool, index}` 或 `{type:"tool.progress", tool, phase, reasoningChars, contentChars, elapsedMs, preview}` |
 | `step.completed` | 每完成一个工具调用 | `AgentStep`（`index/tool/status/detail/latencyMs`） |
 | `ping` | 每 15 秒无事件时 | `{}`（空信封） |
 | `run.completed` | 终态 `succeeded` | 完整 `AgentRun` |

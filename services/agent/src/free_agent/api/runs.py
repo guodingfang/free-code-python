@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import uuid
@@ -26,6 +27,7 @@ from free_agent.agent.models import (
     AgentRunListRequest,
     AgentRunRequest,
 )
+from free_agent.agent.progress import progress_scope
 from free_agent.agent.publish import AgentPublishRequest
 from free_agent.agent.quota import run_limiter
 from free_agent.agent.registry import run_registry
@@ -542,19 +544,66 @@ async def stream_run(
             }
             sent = 0
             last: AgentRun | None = None
-            async for run in AgentService(client, llm).stream(
-                request, authorization, run_id=run_id, user_id=user_id,
-                lesson_mode="off" if (x_lessons or "").strip().lower() == "off" else "auto",
-            ):
-                # 单个 run 可能只有 2~4 个状态；每来一个就续期，TTL 只需覆盖最长的单步耗时
-                await run_limiter.renew(slot)
-                for step in run.steps[sent:]:
-                    yield {
-                        "event": "step.completed",
-                        "data": _sse_data(ok(step.model_dump())),
-                    }
-                sent = len(run.steps)
-                last = run
+            # AgentService.stream 是异步生成器：直接 async for 时在两次状态之间
+            # 无法插话，而 generate_page 的 tool.progress 必须与状态交错实时下发。
+            # 所以单独起一个任务把「状态 + 进度」都放进队列，这里交替 yield 出去。
+            progress_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            run_queue: asyncio.Queue[AgentRun | BaseException | None] = asyncio.Queue()
+
+            async def pump() -> None:
+                try:
+                    with progress_scope(progress_queue.put_nowait):
+                        async for item in AgentService(client, llm).stream(
+                            request, authorization, run_id=run_id, user_id=user_id,
+                            lesson_mode="off"
+                            if (x_lessons or "").strip().lower() == "off"
+                            else "auto",
+                        ):
+                            await run_queue.put(item)
+                    await run_queue.put(None)
+                except asyncio.CancelledError:
+                    raise
+                except BaseException as exc:  # noqa: BLE001 - 由消费端原样抛出
+                    await run_queue.put(exc)
+
+            pump_task = asyncio.create_task(pump())
+            try:
+                while True:
+                    run_get = asyncio.create_task(run_queue.get())
+                    progress_get = asyncio.create_task(progress_queue.get())
+                    done, pending = await asyncio.wait(
+                        {run_get, progress_get},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    if progress_get in done:
+                        yield {
+                            "event": "step.progress",
+                            "data": _sse_data(ok(progress_get.result())),
+                        }
+                    if run_get in done:
+                        item = run_get.result()
+                        if item is None:
+                            break
+                        if isinstance(item, BaseException):
+                            raise item
+                        # 单个 run 可能只有 2~4 个状态；每来一个就续期，TTL 只需覆盖最长的单步耗时
+                        await run_limiter.renew(slot)
+                        for step in item.steps[sent:]:
+                            yield {
+                                "event": "step.completed",
+                                "data": _sse_data(ok(step.model_dump())),
+                            }
+                        sent = len(item.steps)
+                        last = item
+            finally:
+                if not pump_task.done():
+                    pump_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await pump_task
             if last is None:
                 raise RuntimeError("Agent 没有返回运行状态")
             if last.status == "succeeded":

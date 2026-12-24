@@ -5,6 +5,7 @@ from typing import Any, ClassVar, TypedDict, cast
 from langgraph.graph import END, START, StateGraph
 
 from free_agent.agent.diff import build_schema_diff
+from free_agent.agent.progress import emit_progress
 from free_agent.agent.schema import normalize_dotted_keys, top_block_names
 from free_agent.clients.java import JavaToolClient, JavaToolError, lesson_scope, trace_scope
 from free_agent.clients.llm import LlmClient
@@ -584,6 +585,15 @@ class AgentGraph:
     ) -> AgentState:
         started = time.perf_counter()
         iteration = state.get("iteration", 0) + 1
+        # 工具开始前先告诉前端「正在做什么」：规划/生成一跑就是 20~160s，
+        # 没有这一条的话 run.started 之后就是长时间静默（只有 15s 一次的 ping）。
+        emit_progress(
+            {
+                "type": "step.started",
+                "tool": tool,
+                "index": len(state.get("steps", [])) + 1,
+            }
+        )
         attempts = 0
         data: dict[str, Any] | None = None
         while True:
