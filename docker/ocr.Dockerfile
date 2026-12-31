@@ -11,10 +11,15 @@
 #   FROM registry.internal.example.com/library/python:3.12-slim@sha256:<digest>
 FROM python:3.12-slim
 
+# PyPI 源/超时可通过 build-arg 覆盖（测试环境走清华源，避免 files.pythonhosted.org 超时）
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 # PYTHONDONTWRITEBYTECODE：镜像里不留 .pyc；PYTHONUNBUFFERED：日志（含 /health）即时可见。
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    PIP_INDEX_URL=${PIP_INDEX_URL} \
+    PIP_DEFAULT_TIMEOUT=120 \
     FREE_OCR_APP_PORT=8086 \
     FREE_OCR_MODEL_DIR=/models
 
@@ -33,6 +38,11 @@ COPY services/ocr/src /app/services/ocr/src
 # 构建上下文是仓库根，所以安装路径必须带 services/ocr 前缀。
 # 只装 rapidocr 这一个可选组；需要 paddleocr 时把 [rapidocr] 换成 [paddle]。
 RUN pip install --no-cache-dir -e "/app/services/ocr[rapidocr]"
+
+# rapidocr 依赖 opencv-python，slim 镜像缺少它运行时需要的系统库（libGL / libglib / libxcb）
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libxcb1 \
+    && rm -rf /var/lib/apt/lists/*
 
 USER ocr
 
