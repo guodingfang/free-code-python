@@ -244,6 +244,7 @@ class AgentService:
             conversation_id=conversation.id if conversation else None,
             goal=request.goal,
             page_id=page_id,
+            module_id=request.module_id,
             base_version=request.base_version,
             image_ids=list(request.image_ids),
             status="running",
@@ -518,8 +519,12 @@ class AgentService:
                     raise ValueError("页面已被修改，请刷新后重试")
             await self._client.update_page(page_id, schema, authorization)
         else:
+            if not run.module_id:
+                raise ValueError("缺少模块 ID，无法创建页面")  # noqa: TRY004
             name = request.name or run.goal[:80] or "Agent 页面草稿"
-            created = await self._client.create_page(name, request.description, authorization)
+            created = await self._client.create_page(
+                name, request.description, authorization, module_id=run.module_id
+            )
             page_id = str(created.get("id") or "")
             if not page_id:
                 raise ValueError("创建页面未返回 id")

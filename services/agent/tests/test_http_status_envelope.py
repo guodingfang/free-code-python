@@ -83,3 +83,41 @@ def test_unhandled_exception_returns_200_with_5000(monkeypatch) -> None:
     )
     assert response.status_code == 200
     assert response.json()["code"] == 5000
+
+
+def test_approve_permission_denied_returns_1004(monkeypatch) -> None:
+    """Java @RequirePerm 的 1004 必须透传，不能被兜底 handler 变成 5000。"""
+    from free_agent.agent.service import AgentService
+    from free_agent.clients.java import JavaToolError
+
+    async def deny(*_args: object, **_kwargs: object) -> None:
+        raise JavaToolError(1004, "缺少功能权限: page:update")
+
+    monkeypatch.setattr(AgentService, "approve", staticmethod(deny))
+    client = _client()
+    response = client.post(
+        "/api/agent/runs/run-1/approve",
+        json={"name": "草稿"},
+        headers={"Authorization": "Bearer test-token", "X-User-Id": "1", "X-Username": "tester"},
+    )
+    assert response.status_code == 200
+    assert response.json()["code"] == 1004
+    assert "page:update" in response.json()["message"]
+
+
+def test_publish_permission_denied_returns_1004(monkeypatch) -> None:
+    from free_agent.agent.service import AgentService
+    from free_agent.clients.java import JavaToolError
+
+    async def deny(*_args: object, **_kwargs: object) -> None:
+        raise JavaToolError(1004, "缺少功能权限: page:publish")
+
+    monkeypatch.setattr(AgentService, "publish", staticmethod(deny))
+    client = _client()
+    response = client.post(
+        "/api/agent/runs/run-1/publish",
+        json={"env": "prod"},
+        headers={"Authorization": "Bearer test-token", "X-User-Id": "1", "X-Username": "tester"},
+    )
+    assert response.status_code == 200
+    assert response.json()["code"] == 1004

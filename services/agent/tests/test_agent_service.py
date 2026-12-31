@@ -95,10 +95,16 @@ class FakeJavaClient:
         return {"id": page_id}
 
     async def create_page(
-        self, name: str, description: str | None, authorization: str
+        self,
+        name: str,
+        description: str | None,
+        authorization: str,
+        *,
+        module_id: str | None = None,
     ) -> dict[str, Any]:
         assert authorization == "Bearer user-token"
         assert name
+        assert module_id == "10"
         return {"id": "page-1"}
 
     async def update_page(
@@ -295,7 +301,7 @@ async def test_approve_saves_generated_draft() -> None:
         SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
     )
     run = await service.run(
-        AgentRunRequest(goal="规划并生成页面", mode="create"), "Bearer user-token"
+        AgentRunRequest(goal="规划并生成页面", moduleId="10", mode="create"), "Bearer user-token"
     )
     approved = await service.approve(
         run.id, AgentApproveRequest(name="营收草稿"), "Bearer user-token"
@@ -320,7 +326,7 @@ async def test_publish_requires_saved_page() -> None:
         SequenceLlm(["plan_page"]),  # type: ignore[arg-type]
     )
     run = await service.run(
-        AgentRunRequest(goal="规划并生成页面", mode="create"), "Bearer user-token"
+        AgentRunRequest(goal="规划并生成页面", moduleId="10", mode="create"), "Bearer user-token"
     )
     approved = await service.approve(
         run.id, AgentApproveRequest(name="营收草稿"), "Bearer user-token"

@@ -159,11 +159,18 @@ class JavaToolClient:
         await self._client.aclose()
 
     async def create_page(
-        self, name: str, description: str | None, authorization: str
+        self,
+        name: str,
+        description: str | None,
+        authorization: str,
+        *,
+        module_id: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"name": name}
         if description:
             payload["description"] = description
+        if module_id:
+            payload["moduleId"] = module_id
         data = await self._post("/api/pages/create", payload, authorization)
         return data if isinstance(data, dict) else {"id": data}
 

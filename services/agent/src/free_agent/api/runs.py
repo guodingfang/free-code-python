@@ -33,7 +33,7 @@ from free_agent.agent.quota import run_limiter
 from free_agent.agent.registry import run_registry
 from free_agent.agent.service import AgentService
 from free_agent.api.envelope import AgentApiError, fail_data, ok
-from free_agent.clients.java import JavaToolClient
+from free_agent.clients.java import JavaToolClient, JavaToolError
 from free_agent.clients.llm import LlmClient
 from free_agent.config import Settings, get_settings
 
@@ -446,6 +446,10 @@ async def approve_run(
         return ok(run.model_dump())
     except LookupError as exc:
         raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc)) from exc
+    except JavaToolError as exc:
+        # 透传 Java 业务码（1004 无权限 / 1003 权限快照未同步等），
+        # 不能被兜底处理器统一吞成 5000。
+        raise AgentApiError(status.HTTP_403_FORBIDDEN, exc.code, exc.message) from exc
     except ValueError as exc:
         raise AgentApiError(status.HTTP_400_BAD_REQUEST, 1200, str(exc)) from exc
     finally:
@@ -470,6 +474,8 @@ async def publish_run(
         return ok(run.model_dump())
     except LookupError as exc:
         raise AgentApiError(status.HTTP_404_NOT_FOUND, 1100, str(exc)) from exc
+    except JavaToolError as exc:
+        raise AgentApiError(status.HTTP_403_FORBIDDEN, exc.code, exc.message) from exc
     except ValueError as exc:
         raise AgentApiError(status.HTTP_400_BAD_REQUEST, 1200, str(exc)) from exc
     finally:

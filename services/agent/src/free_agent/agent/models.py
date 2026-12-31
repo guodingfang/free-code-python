@@ -40,6 +40,7 @@ class AgentRun(BaseModel):
     conversation_id: str | None = None
     goal: str
     page_id: str | None = None
+    module_id: str | None = None
     # 页面版本号（语义化字符串 1.0.x，或旧前端的整数）
     base_version: str | int | None = None
     # 本轮带过的参考图 id。前端「查看这一轮结果」时可据此显示当轮配图。
